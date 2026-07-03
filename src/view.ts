@@ -1,5 +1,5 @@
 import { marked } from "marked";
-import { isBuiltinCommand, runScript } from "./script.js";
+import { isBuiltinCommand } from "./script.js";
 import { parseColorWords, oklchToCss, blendColors, type Oklch } from "./color.js";
 import type { Box, Cursor, CursorAnchor, RegularBox } from "./model.js";
 import { getBoxTitle, isPointer } from "./model.js";
@@ -7,7 +7,6 @@ import {
   canUndo,
   findBox,
   getBoxPathString,
-  loadOrInit,
   mkAddBox,
   mkCollapseBox,
   mkGroupBoxes,
@@ -18,26 +17,28 @@ import {
   mkSetBoxText,
   mkSetDisplay,
   mkWrapInParent,
-  persist,
-  recordOn,
-  redoBox,
-  undoBox,
 } from "./history.js";
+import {
+  applyAndRecord,
+  dispatch,
+  initStore,
+  navigateTo,
+  persistView,
+  redoOn,
+  runBoxScript,
+  state,
+  undoOn,
+  type Mode,
+} from "./store.js";
 
 type ToolbarPolicy = "always" | "focus";
 
 const DEBUG = new URLSearchParams(window.location.search).get("debug") === "1";
 
 let appEl!: HTMLElement;
-let root!: Box;
-let worldId!: string;
-const selectedBoxIds = new Set<string>();
-type Mode = "select" | "act";
-let mode: Mode = "select";
-let focusedBoxId: string | null = null;
 // The parent of the focused box, highlighted so you can tell which surrounding
-// box actually contains the focus vs one it merely overlaps. Kept in sync with
-// focusedBoxId by recomputeFocusParent().
+// box actually contains the focus vs one it merely overlaps. Derived from
+// state.focusedBoxId by recomputeFocusParent().
 let focusedParentBoxId: string | null = null;
 let helpEl!: HTMLDivElement;
 
@@ -162,7 +163,7 @@ function resolveToolbarPolicy(box: Box): ToolbarPolicy {
         // config box, so it must govern policy exactly as the target would;
         // resolve through the pointer before reading its text.
         const cfgBox = isPointer(cfg.box)
-          ? findBox(root, cfg.box.pointerToId)
+          ? findBox(state.root, cfg.box.pointerToId)
           : cfg.box;
         if (cfgBox && !isPointer(cfgBox)) {
           const t = cfgBox.text.trim().toLowerCase();
@@ -177,9 +178,9 @@ function resolveToolbarPolicy(box: Box): ToolbarPolicy {
 }
 
 function updateHelpBar(): void {
-  const focusedBox = focusedBoxId !== null ? findBox(root, focusedBoxId) : null;
+  const focusedBox = state.focusedBoxId !== null ? findBox(state.root, state.focusedBoxId) : null;
   if (focusedBox !== null && isPointer(focusedBox)) {
-    const target = findBox(root, focusedBox.pointerToId);
+    const target = findBox(state.root, focusedBox.pointerToId);
     if (target !== null) {
       const path: string[] = [];
       let b: Box | null = target;
@@ -189,9 +190,9 @@ function updateHelpBar(): void {
       return;
     }
   }
-  const lastId = [...selectedBoxIds].at(-1);
-  const selectedBox = lastId ? findBox(root, lastId) : null;
-  const world = findBox(root, worldId);
+  const lastId = [...state.selectedBoxIds].at(-1);
+  const selectedBox = lastId ? findBox(state.root, lastId) : null;
+  const world = findBox(state.root, state.worldId);
   const name = selectedBox != null ? getBoxTitle(selectedBox) : world != null ? getBoxTitle(world) : "";
   const text = helpMap[name];
   helpEl.textContent = text ?? "";
@@ -199,8 +200,8 @@ function updateHelpBar(): void {
 }
 
 function deselectSubtree(box: Box): void {
-  selectedBoxIds.delete(box.id);
-  if (focusedBoxId === box.id) { focusedBoxId = null; }
+  state.selectedBoxIds.delete(box.id);
+  if (state.focusedBoxId === box.id) { state.focusedBoxId = null; }
   if (!isPointer(box)) {
     for (const { box: child } of box.children) deselectSubtree(child);
   }
@@ -212,17 +213,17 @@ function isMobileLayout(): boolean {
 
 function updateSelection(): void {
   document.querySelectorAll<HTMLElement>(".box-window, .box-icon, .mobile-card, .mobile-chip").forEach(el => {
-    el.classList.toggle("box-selected", selectedBoxIds.has(el.dataset.boxId ?? ""));
+    el.classList.toggle("box-selected", state.selectedBoxIds.has(el.dataset.boxId ?? ""));
   });
   const zoomSelBtn = document.querySelector<HTMLButtonElement>(".zoom-sel-btn");
-  if (zoomSelBtn) zoomSelBtn.disabled = selectedBoxIds.size === 0;
+  if (zoomSelBtn) zoomSelBtn.disabled = state.selectedBoxIds.size === 0;
   const selectModeBtn = document.querySelector<HTMLButtonElement>(".mode-btn-select");
   if (selectModeBtn) {
     selectModeBtn.textContent = "select";
-    if (selectedBoxIds.size > 0) {
+    if (state.selectedBoxIds.size > 0) {
       const countSpan = document.createElement("span");
       countSpan.className = "selection-count";
-      countSpan.textContent = ` (${selectedBoxIds.size})`;
+      countSpan.textContent = ` (${state.selectedBoxIds.size})`;
       selectModeBtn.appendChild(countSpan);
     }
   }
@@ -232,7 +233,7 @@ function updateSelection(): void {
 // Returns the target box to zoom to for "zoom to selection": the LCA of all
 // selected boxes, stepping up one level when the LCA is itself selected.
 function findZoomToSelectionTarget(): Box | null {
-  if (selectedBoxIds.size === 0) return null;
+  if (state.selectedBoxIds.size === 0) return null;
 
   function ancestorPath(box: Box): Box[] {
     const path: Box[] = [];
@@ -242,8 +243,8 @@ function findZoomToSelectionTarget(): Box | null {
   }
 
   const paths: Box[][] = [];
-  for (const id of selectedBoxIds) {
-    const box = findBox(root, id);
+  for (const id of state.selectedBoxIds) {
+    const box = findBox(state.root, id);
     if (box) paths.push(ancestorPath(box));
   }
   if (paths.length === 0) return null;
@@ -258,12 +259,12 @@ function findZoomToSelectionTarget(): Box | null {
 
   // If the LCA is itself a selected box (e.g. single selection, or one selected
   // box is an ancestor of all others), navigate to its parent instead.
-  if (selectedBoxIds.has(lca.id)) return lca.parent ?? null;
+  if (state.selectedBoxIds.has(lca.id)) return lca.parent ?? null;
   return lca;
 }
 
 function recomputeFocusParent(): void {
-  const fb = focusedBoxId !== null ? findBox(root, focusedBoxId) : null;
+  const fb = state.focusedBoxId !== null ? findBox(state.root, state.focusedBoxId) : null;
   focusedParentBoxId = fb?.parent?.id ?? null;
 }
 
@@ -271,7 +272,7 @@ function updateFocusHighlight(): void {
   recomputeFocusParent();
   document.querySelectorAll<HTMLElement>(".box-window, .box-icon, .mobile-card, .mobile-chip").forEach(el => {
     const id = el.dataset.boxId ?? "";
-    el.classList.toggle("box-focused", id === focusedBoxId);
+    el.classList.toggle("box-focused", id === state.focusedBoxId);
     el.classList.toggle("box-focus-parent", focusedParentBoxId !== null && id === focusedParentBoxId);
   });
   updateHelpBar();
@@ -285,28 +286,25 @@ function buildModeSwitcher(): HTMLElement {
     if (m === "select") {
       btn.classList.add("mode-btn-select");
       btn.textContent = "select";
-      if (selectedBoxIds.size > 0) {
+      if (state.selectedBoxIds.size > 0) {
         const countSpan = document.createElement("span");
         countSpan.className = "selection-count";
-        countSpan.textContent = ` (${selectedBoxIds.size})`;
+        countSpan.textContent = ` (${state.selectedBoxIds.size})`;
         btn.appendChild(countSpan);
       }
     } else {
       btn.textContent = m;
     }
-    if (mode === m) btn.classList.add("mode-btn-active");
+    if (state.mode === m) btn.classList.add("mode-btn-active");
     btn.onclick = () => {
-      if (mode === m) return;
-      mode = m;
+      if (state.mode === m) return;
+      state.mode = m;
       render();
     };
     el.appendChild(btn);
   }
   return el;
 }
-
-// Boxes in this set are showing raw source even when a render mode is active.
-const rawViewBoxIds = new Set<string>();
 
 const KNOWN_RENDER_MODES = new Set(["svg", "markdown"]);
 
@@ -353,7 +351,7 @@ function derefBox(box: Box): RegularBox | null {
   while (cur && isPointer(cur)) {
     if (seen.has(cur.id)) return null;
     seen.add(cur.id);
-    cur = findBox(root, cur.pointerToId);
+    cur = findBox(state.root, cur.pointerToId);
   }
   return cur && !isPointer(cur) ? cur : null;
 }
@@ -432,14 +430,14 @@ function buildRenderLayer(box: RegularBox): HTMLElement {
 function buildRenderToggleBtn(box: RegularBox, rawToggleId = box.id): HTMLButtonElement | null {
   const mode = getBoxRenderMode(box);
   if (mode === "text") return null;
-  const isRaw = rawViewBoxIds.has(rawToggleId);
+  const isRaw = state.rawViewBoxIds.has(rawToggleId);
   const btn = document.createElement("button");
   btn.title = isRaw ? `render as ${mode}` : "show raw source";
   btn.textContent = isRaw ? mode : "raw";
   if (!isRaw) btn.classList.add("box-btn-rendering");
   btn.onclick = () => {
-    if (rawViewBoxIds.has(rawToggleId)) rawViewBoxIds.delete(rawToggleId);
-    else rawViewBoxIds.add(rawToggleId);
+    if (state.rawViewBoxIds.has(rawToggleId)) state.rawViewBoxIds.delete(rawToggleId);
+    else state.rawViewBoxIds.add(rawToggleId);
     render();
   };
   return btn;
@@ -454,16 +452,13 @@ export function mount(app: HTMLElement): void {
   helpEl.style.display = "none";
   document.body.appendChild(helpEl);
 
-  let loaded: { root: Box; worldId: string };
   try {
-    loaded = loadOrInit();
+    initStore(render);
   } catch (err) {
-    console.error("[consender] loadOrInit threw:", err);
+    console.error("[consender] initStore threw:", err);
     return;
   }
-  root = loaded.root;
-  worldId = loaded.worldId;
-  console.log("[consender] loaded state: worldId=", worldId, "root.id=", root?.id, "root type=", root && ("pointerToId" in root ? "pointer" : "regular"));
+  console.log("[consender] loaded state: worldId=", state.worldId, "root.id=", state.root?.id, "root type=", state.root && ("pointerToId" in state.root ? "pointer" : "regular"));
   render();
 
   const layoutMq = window.matchMedia("(min-width: 600px)");
@@ -472,23 +467,15 @@ export function mount(app: HTMLElement): void {
   document.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.ctrlKey && e.key === "z") {
       e.preventDefault();
-      const world = findBox(root, worldId);
+      const world = findBox(state.root, state.worldId);
       if (world) {
-        const result = undoBox(world, root, worldId);
-        root = result.root;
-        worldId = result.worldId;
-        selectedBoxIds.clear();
-        render();
+        undoOn(world);
       }
     } else if (e.ctrlKey && (e.key === "y" || e.key === "Z")) {
       e.preventDefault();
-      const world = findBox(root, worldId);
+      const world = findBox(state.root, state.worldId);
       if (world) {
-        const result = redoBox(world, root, worldId);
-        root = result.root;
-        worldId = result.worldId;
-        selectedBoxIds.clear();
-        render();
+        redoOn(world);
       }
     }
   });
@@ -513,10 +500,10 @@ function debugLogRenderedWidths(): void {
 }
 
 function render(): void {
-  console.log("[consender] render: worldId=", worldId);
-  const world = findBox(root, worldId);
+  console.log("[consender] render: worldId=", state.worldId);
+  const world = findBox(state.root, state.worldId);
   if (!world || isPointer(world)) {
-    console.warn("[consender] render: world not found or is pointer, worldId=", worldId, "found=", world);
+    console.warn("[consender] render: world not found or is pointer, worldId=", state.worldId, "found=", world);
     return;
   }
   occludingBoxIds = new Set();
@@ -546,25 +533,17 @@ function buildWorld(box: RegularBox): HTMLElement {
   newBtn.textContent = "+ box";
   newBtn.onclick = () => {
     const op = mkAddBox(box, window.innerWidth, window.innerHeight - WINDOW_BAR_H);
-    const result = recordOn(root, worldId, op);
-    root = result.root;
-    worldId = result.worldId;
-    render();
+    dispatch(op);
   };
 
   const outBtn = document.createElement("button");
   outBtn.textContent = "zoom out";
   outBtn.onclick = () => {
     if (box.parent) {
-      worldId = box.parent.id;
-      persist(root, worldId);
-      render();
+      navigateTo(box.parent.id);
     } else {
       const op = mkWrapInParent(box);
-      const result = recordOn(root, worldId, op);
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      dispatch(op);
     }
   };
 
@@ -572,13 +551,11 @@ function buildWorld(box: RegularBox): HTMLElement {
   zoomSelBtn.textContent = "zoom sel";
   zoomSelBtn.className = "zoom-sel-btn";
   zoomSelBtn.title = "zoom to selection";
-  zoomSelBtn.disabled = selectedBoxIds.size === 0;
+  zoomSelBtn.disabled = state.selectedBoxIds.size === 0;
   zoomSelBtn.onclick = () => {
     const target = findZoomToSelectionTarget();
     if (!target) return;
-    worldId = target.id;
-    persist(root, worldId);
-    render();
+    navigateTo(target.id);
   };
 
   const worldScript = getBoxScript(box);
@@ -589,33 +566,26 @@ function buildWorld(box: RegularBox): HTMLElement {
     runBtn.textContent = "▶";
     runBtn.disabled = worldScript.length === 0;
     runBtn.addEventListener("pointerdown", (e: PointerEvent) => {
-      if (focusedBoxId === null) { focusedBoxId = box.id; updateFocusHighlight(); }
+      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
       e.stopPropagation();
     });
     runBtn.onclick = () => {
       if (!worldScript) return;
-      if (focusedBoxId === null) { focusedBoxId = box.id; updateFocusHighlight(); }
-      const result = runScript(worldScript, root, worldId, selectedBoxIds, focusedBoxId, box.id);
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+      runBoxScript(worldScript, box.id);
     };
   }
 
-  const isRawMode = getBoxRenderMode(box) === "text" || rawViewBoxIds.has(box.id);
+  const isRawMode = getBoxRenderMode(box) === "text" || state.rawViewBoxIds.has(box.id);
   let undoBtn: HTMLButtonElement | null = null;
   let redoBtn: HTMLButtonElement | null = null;
   if (isRawMode) {
     undoBtn = document.createElement("button");
     undoBtn.title = "undo";
     undoBtn.textContent = "↩";
-    undoBtn.disabled = !canUndo(box, root);
+    undoBtn.disabled = !canUndo(box, state.root);
     undoBtn.onclick = () => {
-      const result = undoBox(box, root, worldId);
-      root = result.root;
-      worldId = result.worldId;
-      selectedBoxIds.clear();
-      render();
+      undoOn(box);
     };
 
     redoBtn = document.createElement("button");
@@ -623,11 +593,7 @@ function buildWorld(box: RegularBox): HTMLElement {
     redoBtn.textContent = "↪";
     redoBtn.disabled = box.redoStack.length === 0;
     redoBtn.onclick = () => {
-      const result = redoBox(box, root, worldId);
-      root = result.root;
-      worldId = result.worldId;
-      selectedBoxIds.clear();
-      render();
+      redoOn(box);
     };
   }
 
@@ -681,11 +647,11 @@ function buildWorld(box: RegularBox): HTMLElement {
   applyBoxColors(box, content, content);
 
   content.addEventListener("pointerdown", () => {
-    if (focusedBoxId !== null) { focusedBoxId = null; updateFocusHighlight(); }
-    if (mode === "select" && selectedBoxIds.size > 0) { selectedBoxIds.clear(); updateSelection(); }
+    if (state.focusedBoxId !== null) { state.focusedBoxId = null; updateFocusHighlight(); }
+    if (state.mode === "select" && state.selectedBoxIds.size > 0) { state.selectedBoxIds.clear(); updateSelection(); }
   });
 
-  const isRenderedWorld = getBoxRenderMode(box) !== "text" && !rawViewBoxIds.has(box.id);
+  const isRenderedWorld = getBoxRenderMode(box) !== "text" && !state.rawViewBoxIds.has(box.id);
   if (!isRenderedWorld) {
     if (isMobileLayout()) {
       content.appendChild(buildStackList(box));
@@ -743,9 +709,7 @@ function buildCrumb(box: Box): HTMLElement {
     if (i < path.length - 1) {
       span.className = "crumb-link";
       span.onclick = () => {
-        worldId = ancestor.id;
-        persist(root, worldId);
-        render();
+        navigateTo(ancestor.id);
       };
     } else {
       span.className = "crumb-current";
@@ -778,10 +742,7 @@ function buildIcon(box: Box): HTMLElement {
   toggleBtn.title = "expand";
   toggleBtn.textContent = "›";
   toggleBtn.onclick = () => {
-    const result = recordOn(root, worldId, mkSetDisplay(box, "window"));
-    root = result.root;
-    worldId = result.worldId;
-    render();
+    dispatch(mkSetDisplay(box, "window"));
   };
   el.appendChild(toggleBtn);
 
@@ -811,10 +772,7 @@ function buildIcon(box: Box): HTMLElement {
     runBtn.disabled = iconScript.length === 0;
     runBtn.onclick = () => {
       if (!iconScript) return;
-      const result = runScript(iconScript, root, worldId, selectedBoxIds, focusedBoxId, box.id);
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      runBoxScript(iconScript, box.id);
     };
     el.appendChild(runBtn);
   }
@@ -822,17 +780,17 @@ function buildIcon(box: Box): HTMLElement {
   el.dataset.boxId = box.id;
   const policy = resolveToolbarPolicy(box);
   el.dataset.toolbarPolicy = policy;
-  if (selectedBoxIds.has(box.id)) el.classList.add("box-selected");
-  if (focusedBoxId === box.id) el.classList.add("box-focused");
+  if (state.selectedBoxIds.has(box.id)) el.classList.add("box-selected");
+  if (state.focusedBoxId === box.id) el.classList.add("box-focused");
   if (focusedParentBoxId === box.id) el.classList.add("box-focus-parent");
   if (occludingBoxIds.has(box.id)) el.classList.add("box-occluding");
   el.addEventListener("pointerdown", (e: PointerEvent) => {
     const onButton = !!(e.target as HTMLElement).closest("button");
-    const wasFocused = focusedBoxId === box.id;
-    if (!wasFocused && !onButton) { focusedBoxId = box.id; updateFocusHighlight(); }
-    if (!onButton && mode === "select") {
-      if (selectedBoxIds.has(box.id)) selectedBoxIds.delete(box.id);
-      else selectedBoxIds.add(box.id);
+    const wasFocused = state.focusedBoxId === box.id;
+    if (!wasFocused && !onButton) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+    if (!onButton && state.mode === "select") {
+      if (state.selectedBoxIds.has(box.id)) state.selectedBoxIds.delete(box.id);
+      else state.selectedBoxIds.add(box.id);
       updateSelection();
     }
     // Eat the click so buttons hidden by focus policy don't fire on the focus-gaining tap.
@@ -921,7 +879,7 @@ function placeCursor(box: RegularBox, anchor: CursorAnchor): void {
   } else {
     box.cursors = [{ anchor, color: DEFAULT_CURSOR_COLOR }];
   }
-  persist(root, worldId);
+  persistView();
   render();
 }
 
@@ -1029,9 +987,7 @@ function mountTextEditor(host: HTMLElement, box: RegularBox): void {
     if (done) return;
     done = true;
     if (ta.value !== prevText) {
-      const result = recordOn(root, worldId, mkSetBoxText(box, ta.value));
-      root = result.root;
-      worldId = result.worldId;
+      applyAndRecord(mkSetBoxText(box, ta.value));
     }
     // When the edit was cursor-driven, the cursor follows the caret to wherever
     // editing ended; otherwise just keep any cursor in valid range.
@@ -1041,7 +997,7 @@ function mountTextEditor(host: HTMLElement, box: RegularBox): void {
     } else {
       clampCursors(box);
     }
-    persist(root, worldId);
+    persistView();
     render();
   };
 
@@ -1094,7 +1050,7 @@ function buildTextLayer(box: RegularBox, bodyW = box.w, bodyH = box.h - WINDOW_B
   // In "act" mode the text becomes an edit surface: tapping a word puts the
   // cursor on it (underline), tapping a between-word gap puts the cursor there
   // (staple). Decorations always render; only the hit zones are mode-gated.
-  const interactive = mode === "act";
+  const interactive = state.mode === "act";
   const addHit = (x: number, w: number, top: number, anchor: CursorAnchor): void => {
     if (w <= 0) return;
     const hz = document.createElement("div");
@@ -1197,7 +1153,7 @@ function buildStackCard(box: Box): HTMLElement {
   let pointerTarget: RegularBox | null = null;
   let effectiveBox: RegularBox | null;
   if (isPointer(box)) {
-    const found = findBox(root, box.pointerToId);
+    const found = findBox(state.root, box.pointerToId);
     pointerTarget = (found && !isPointer(found)) ? found : null;
     effectiveBox = pointerTarget;
     if (pointerTarget) box.pointerPath = getBoxPathString(pointerTarget);
@@ -1208,18 +1164,18 @@ function buildStackCard(box: Box): HTMLElement {
   const card = document.createElement("div");
   card.className = isPointer(box) ? "mobile-card mobile-card-pointer" : "mobile-card";
   card.dataset.boxId = box.id;
-  if (selectedBoxIds.has(box.id)) card.classList.add("box-selected");
-  if (focusedBoxId === box.id) card.classList.add("box-focused");
+  if (state.selectedBoxIds.has(box.id)) card.classList.add("box-selected");
+  if (state.focusedBoxId === box.id) card.classList.add("box-focused");
   if (focusedParentBoxId === box.id) card.classList.add("box-focus-parent");
 
   card.addEventListener("pointerdown", (e: PointerEvent) => {
     const onButton = !!(e.target as HTMLElement).closest("button");
     if (!onButton) {
-      const wasFocused = focusedBoxId === box.id;
-      if (!wasFocused) { focusedBoxId = box.id; updateFocusHighlight(); }
-      if (mode === "select") {
-        if (selectedBoxIds.has(box.id)) selectedBoxIds.delete(box.id);
-        else selectedBoxIds.add(box.id);
+      const wasFocused = state.focusedBoxId === box.id;
+      if (!wasFocused) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+      if (state.mode === "select") {
+        if (state.selectedBoxIds.has(box.id)) state.selectedBoxIds.delete(box.id);
+        else state.selectedBoxIds.add(box.id);
         updateSelection();
       }
     }
@@ -1235,19 +1191,13 @@ function buildStackCard(box: Box): HTMLElement {
     cardToggleBtn.title = "expand";
     cardToggleBtn.textContent = "›";
     cardToggleBtn.onclick = () => {
-      const result = recordOn(root, worldId, mkSetDisplay(box, "window"));
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      dispatch(mkSetDisplay(box, "window"));
     };
   } else {
     cardToggleBtn.title = "collapse";
     cardToggleBtn.textContent = "⌄";
     cardToggleBtn.onclick = () => {
-      const result = recordOn(root, worldId, mkSetDisplay(box, "icon"));
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      dispatch(mkSetDisplay(box, "icon"));
     };
   }
   bar.appendChild(cardToggleBtn);
@@ -1274,16 +1224,13 @@ function buildStackCard(box: Box): HTMLElement {
     runBtn.textContent = "▶";
     runBtn.disabled = mobileScript.length === 0;
     runBtn.addEventListener("pointerdown", (e: PointerEvent) => {
-      if (focusedBoxId === null) { focusedBoxId = box.id; updateFocusHighlight(); }
+      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
       e.stopPropagation();
     });
     runBtn.onclick = () => {
       if (!mobileScript) return;
-      if (focusedBoxId === null) { focusedBoxId = box.id; updateFocusHighlight(); }
-      const result = runScript(mobileScript, root, worldId, selectedBoxIds, focusedBoxId);
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+      runBoxScript(mobileScript);
     };
     ribbon.appendChild(runBtn);
   }
@@ -1293,18 +1240,14 @@ function buildStackCard(box: Box): HTMLElement {
     fullBtn.title = "go to referenced box";
     fullBtn.textContent = "⤢";
     fullBtn.onclick = () => {
-      worldId = pointerTarget!.parent ? pointerTarget!.parent.id : pointerTarget!.id;
-      focusedBoxId = pointerTarget!.id;
-      persist(root, worldId);
-      render();
+      state.focusedBoxId = pointerTarget!.id;
+      navigateTo(pointerTarget!.parent ? pointerTarget!.parent.id : pointerTarget!.id);
     };
   } else {
     fullBtn.title = "zoom in";
     fullBtn.textContent = "⛶";
     fullBtn.onclick = () => {
-      worldId = box.id;
-      persist(root, worldId);
-      render();
+      navigateTo(box.id);
     };
   }
   ribbon.appendChild(fullBtn);
@@ -1315,10 +1258,7 @@ function buildStackCard(box: Box): HTMLElement {
   renameBtn.onclick = () => {
     const newTitle = window.prompt("Title:", getBoxTitle(box));
     if (newTitle !== null) {
-      const result = recordOn(root, worldId, mkRenameBox(box, newTitle.trim()));
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      dispatch(mkRenameBox(box, newTitle.trim()));
     }
   };
   ribbon.appendChild(renameBtn);
@@ -1342,10 +1282,7 @@ function buildStackCard(box: Box): HTMLElement {
     if (!box.parent) return;
     deselectSubtree(box);
     const op = mkRemoveBox(box);
-    const result = recordOn(root, worldId, op);
-    root = result.root;
-    worldId = result.worldId;
-    render();
+    dispatch(op);
   };
   ribbon.appendChild(delBtn);
 
@@ -1373,7 +1310,7 @@ function buildStackCard(box: Box): HTMLElement {
     body.appendChild(msg);
   } else if (effectiveBox) {
     applyBoxColors(box, body, body);
-    const isRendered = getBoxRenderMode(effectiveBox) !== "text" && !rawViewBoxIds.has(box.id);
+    const isRendered = getBoxRenderMode(effectiveBox) !== "text" && !state.rawViewBoxIds.has(box.id);
 
     if (effectiveBox.text) {
       if (isRendered) {
@@ -1414,11 +1351,9 @@ function buildStackCard(box: Box): HTMLElement {
           if (done) return;
           done = true;
           if (ta.value !== prevText) {
-            const result = recordOn(root, worldId, mkSetBoxText(textTarget, ta.value));
-            root = result.root;
-            worldId = result.worldId;
+            applyAndRecord(mkSetBoxText(textTarget, ta.value));
             clampCursors(textTarget);
-            persist(root, worldId);
+            persistView();
           }
           render();
         };
@@ -1443,7 +1378,7 @@ function buildStackChip(box: Box): HTMLElement {
   let pointerTarget: RegularBox | null = null;
   let effectiveBox: RegularBox | null;
   if (isPointer(box)) {
-    const found = findBox(root, box.pointerToId);
+    const found = findBox(state.root, box.pointerToId);
     pointerTarget = (found && !isPointer(found)) ? found : null;
     effectiveBox = pointerTarget;
     if (pointerTarget) box.pointerPath = getBoxPathString(pointerTarget);
@@ -1454,17 +1389,17 @@ function buildStackChip(box: Box): HTMLElement {
   const chip = document.createElement("div");
   chip.className = isPointer(box) ? "mobile-chip mobile-chip-pointer" : "mobile-chip";
   chip.dataset.boxId = box.id;
-  if (selectedBoxIds.has(box.id)) chip.classList.add("box-selected");
-  if (focusedBoxId === box.id) chip.classList.add("box-focused");
+  if (state.selectedBoxIds.has(box.id)) chip.classList.add("box-selected");
+  if (state.focusedBoxId === box.id) chip.classList.add("box-focused");
 
   chip.addEventListener("pointerdown", (e: PointerEvent) => {
     const onButton = !!(e.target as HTMLElement).closest("button");
     if (!onButton) {
-      const wasFocused = focusedBoxId === box.id;
-      if (!wasFocused) { focusedBoxId = box.id; updateFocusHighlight(); }
-      if (mode === "select") {
-        if (selectedBoxIds.has(box.id)) selectedBoxIds.delete(box.id);
-        else selectedBoxIds.add(box.id);
+      const wasFocused = state.focusedBoxId === box.id;
+      if (!wasFocused) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+      if (state.mode === "select") {
+        if (state.selectedBoxIds.has(box.id)) state.selectedBoxIds.delete(box.id);
+        else state.selectedBoxIds.add(box.id);
         updateSelection();
       }
     }
@@ -1482,10 +1417,7 @@ function buildStackChip(box: Box): HTMLElement {
   expandBtn.title = "expand";
   expandBtn.textContent = "›";
   expandBtn.onclick = () => {
-    const result = recordOn(root, worldId, mkSetDisplay(box, "window"));
-    root = result.root;
-    worldId = result.worldId;
-    render();
+    dispatch(mkSetDisplay(box, "window"));
   };
   chip.appendChild(expandBtn);
 
@@ -1503,10 +1435,7 @@ function buildStackChip(box: Box): HTMLElement {
     runBtn.disabled = chipScript.length === 0;
     runBtn.onclick = () => {
       if (!chipScript) return;
-      const result = runScript(chipScript, root, worldId, selectedBoxIds, focusedBoxId);
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      runBoxScript(chipScript);
     };
     chip.appendChild(runBtn);
   }
@@ -1539,7 +1468,7 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
   let effectiveBox: RegularBox | null;
   let pointerTarget: RegularBox | null = null;
   if (isPointer(box)) {
-    const found = findBox(root, box.pointerToId);
+    const found = findBox(state.root, box.pointerToId);
     pointerTarget = (found && !isPointer(found)) ? found : null;
     effectiveBox = pointerTarget;
     if (pointerTarget) {
@@ -1567,8 +1496,8 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
   el.dataset.boxId = box.id;
   const policy = resolveToolbarPolicy(box);
   el.dataset.toolbarPolicy = policy;
-  if (selectedBoxIds.has(box.id)) el.classList.add("box-selected");
-  if (focusedBoxId === box.id) el.classList.add("box-focused");
+  if (state.selectedBoxIds.has(box.id)) el.classList.add("box-selected");
+  if (state.focusedBoxId === box.id) el.classList.add("box-focused");
   if (focusedParentBoxId === box.id) el.classList.add("box-focus-parent");
   if (occludingBoxIds.has(box.id)) el.classList.add("box-occluding");
   el.style.left = `${box.x}px`;
@@ -1578,11 +1507,11 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
 
   el.addEventListener("pointerdown", (e: PointerEvent) => {
     const onButton = !!(e.target as HTMLElement).closest("button");
-    const wasFocused = focusedBoxId === box.id;
-    if (!wasFocused && !onButton) { focusedBoxId = box.id; updateFocusHighlight(); }
-    if (!onButton && mode === "select") {
-      if (selectedBoxIds.has(box.id)) selectedBoxIds.delete(box.id);
-      else selectedBoxIds.add(box.id);
+    const wasFocused = state.focusedBoxId === box.id;
+    if (!wasFocused && !onButton) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+    if (!onButton && state.mode === "select") {
+      if (state.selectedBoxIds.has(box.id)) state.selectedBoxIds.delete(box.id);
+      else state.selectedBoxIds.add(box.id);
       updateSelection();
     }
     // Eat the click so buttons hidden by focus policy don't fire on the focus-gaining tap.
@@ -1600,10 +1529,7 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
   winToggleBtn.title = "collapse";
   winToggleBtn.textContent = "⌄";
   winToggleBtn.onclick = () => {
-    const result = recordOn(root, worldId, mkSetDisplay(box, "icon"));
-    root = result.root;
-    worldId = result.worldId;
-    render();
+    dispatch(mkSetDisplay(box, "icon"));
   };
   bar.appendChild(winToggleBtn);
 
@@ -1630,16 +1556,13 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
     runBtn.textContent = "▶";
     runBtn.disabled = windowScript.length === 0;
     runBtn.addEventListener("pointerdown", (e: PointerEvent) => {
-      if (focusedBoxId === null) { focusedBoxId = box.id; updateFocusHighlight(); }
+      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
       e.stopPropagation();
     });
     runBtn.onclick = () => {
       if (!windowScript) return;
-      if (focusedBoxId === null) { focusedBoxId = box.id; updateFocusHighlight(); }
-      const result = runScript(windowScript, root, worldId, selectedBoxIds, focusedBoxId, effectiveBox!.id);
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+      runBoxScript(windowScript, effectiveBox!.id);
     };
     ribbon.appendChild(runBtn);
   }
@@ -1650,10 +1573,7 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
   renameBtn.onclick = () => {
     const newTitle = window.prompt("Title:", getBoxTitle(box));
     if (newTitle !== null) {
-      const result = recordOn(root, worldId, mkRenameBox(box, newTitle.trim()));
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      dispatch(mkRenameBox(box, newTitle.trim()));
     }
   };
   ribbon.appendChild(renameBtn);
@@ -1663,35 +1583,27 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
     fullBtn.title = "go to referenced box";
     fullBtn.textContent = "⤢";
     fullBtn.onclick = () => {
-      worldId = pointerTarget.parent ? pointerTarget.parent.id : pointerTarget.id;
-      focusedBoxId = pointerTarget.id;
-      persist(root, worldId);
-      render();
+      state.focusedBoxId = pointerTarget.id;
+      navigateTo(pointerTarget.parent ? pointerTarget.parent.id : pointerTarget.id);
     };
   } else {
     fullBtn.title = "zoom in";
     fullBtn.textContent = "⛶";
     fullBtn.onclick = () => {
-      worldId = box.id;
-      persist(root, worldId);
-      render();
+      navigateTo(box.id);
     };
   }
   ribbon.appendChild(fullBtn);
 
-  const isRawModeW = !effectiveBox || getBoxRenderMode(effectiveBox) === "text" || rawViewBoxIds.has(box.id);
+  const isRawModeW = !effectiveBox || getBoxRenderMode(effectiveBox) === "text" || state.rawViewBoxIds.has(box.id);
 
   if (isRawModeW) {
     const undoBtn = document.createElement("button");
     undoBtn.title = "undo";
     undoBtn.textContent = "↩";
-    undoBtn.disabled = !canUndo(box, root);
+    undoBtn.disabled = !canUndo(box, state.root);
     undoBtn.onclick = () => {
-      const result = undoBox(box, root, worldId);
-      root = result.root;
-      worldId = result.worldId;
-      selectedBoxIds.clear();
-      render();
+      undoOn(box);
     };
     ribbon.appendChild(undoBtn);
 
@@ -1700,11 +1612,7 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
     redoBtn.textContent = "↪";
     redoBtn.disabled = box.redoStack.length === 0;
     redoBtn.onclick = () => {
-      const result = redoBox(box, root, worldId);
-      root = result.root;
-      worldId = result.worldId;
-      selectedBoxIds.clear();
-      render();
+      redoOn(box);
     };
     ribbon.appendChild(redoBtn);
   }
@@ -1728,12 +1636,9 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
       collapseBtn.textContent = "⤵";
       collapseBtn.onclick = () => {
         if (!regularBox.parent) return;
-        selectedBoxIds.delete(regularBox.id);
+        state.selectedBoxIds.delete(regularBox.id);
         const op = mkCollapseBox(regularBox);
-        const result = recordOn(root, worldId, op);
-        root = result.root;
-        worldId = result.worldId;
-        render();
+        dispatch(op);
       };
       ribbon.appendChild(collapseBtn);
     }
@@ -1746,10 +1651,7 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
     if (!box.parent) return;
     deselectSubtree(box);
     const op = mkRemoveBox(box);
-    const result = recordOn(root, worldId, op);
-    root = result.root;
-    worldId = result.worldId;
-    render();
+    dispatch(op);
   };
   ribbon.appendChild(delBtn);
 
@@ -1773,7 +1675,7 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
     }
   } else if (effectiveBox) {
     const tooSmall = box.w < MIN_BODY_W || (box.h - WINDOW_BAR_H) < MIN_BODY_H;
-    const isRenderedWindow = getBoxRenderMode(effectiveBox) !== "text" && !rawViewBoxIds.has(box.id);
+    const isRenderedWindow = getBoxRenderMode(effectiveBox) !== "text" && !state.rawViewBoxIds.has(box.id);
 
     if (!isRenderedWindow && bodyVisible) {
       for (const { box: child } of effectiveBox.children) {
@@ -1841,10 +1743,7 @@ function makeDraggable(handle: HTMLElement, box: Box, mover?: HTMLElement): void
         box.x = startBoxX;
         box.y = startBoxY;
         const op = mkMoveBox(box, newX, newY);
-        const result = recordOn(root, worldId, op);
-        root = result.root;
-        worldId = result.worldId;
-        render();
+        dispatch(op);
       }
       handle.removeEventListener("pointermove", onMove);
       handle.removeEventListener("pointerup", onUp);
@@ -1892,10 +1791,7 @@ function makeResizable(handle: HTMLElement, box: Box, el: HTMLElement): void {
         box.w = startW;
         box.h = startH;
         const op = mkResizeBox(box, newW, newH);
-        const result = recordOn(root, worldId, op);
-        root = result.root;
-        worldId = result.worldId;
-        render();
+        dispatch(op);
       }
       handle.removeEventListener("pointermove", onMove);
       handle.removeEventListener("pointerup", onUp);
@@ -2038,10 +1934,7 @@ function makeLassoGesture(content: HTMLElement, world: RegularBox, constrainToCo
                  newPositions: op.newPositions.map(p => ({ ...p, x: p.x - dx, y: p.y - dy })) };
         }
       }
-      const result = recordOn(root, worldId, op);
-      root = result.root;
-      worldId = result.worldId;
-      render();
+      dispatch(op);
       return;
     }
 
