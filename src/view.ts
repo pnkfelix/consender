@@ -881,6 +881,8 @@ const TEXT_BASELINE = (LINE_H - TEXT_SIZE) / 2 + TEXT_SIZE * 0.8;
 // Staple/U marker geometry: a touch wider than tall so it reads as a staple.
 const STAPLE_W = Math.round(TEXT_SIZE * 0.62);
 const STAPLE_H = Math.round(TEXT_SIZE * 0.7);
+// Clearance kept between a line-start / trailing staple and the adjacent glyph.
+const STAPLE_GAP = 2;
 // Width of the synthetic hit zone for the leading/trailing insertion gaps.
 const GAP_HIT_W = 12;
 
@@ -1156,16 +1158,25 @@ function buildTextLayer(box: RegularBox, bodyW = box.w, bodyH = box.h - WINDOW_B
         layer.appendChild(u);
       }
     } else {
-      // Anchor the staple at the left edge of the word the gap precedes; for the
-      // trailing gap (no such word) use the right edge of the last word.
-      const at = wordPositions[a.index];
-      const prev = at ? null : wordPositions[a.index - 1];
-      const gx = at ? at.x0 : prev?.x1;
-      const gy = at ? at.y : prev?.y;
-      if (gx === undefined || gy === undefined) continue;
+      // Sit the staple in the whitespace the gap represents, not on a glyph.
+      const at = wordPositions[a.index];        // word after the gap, if any
+      const prev = wordPositions[a.index - 1];  // word before the gap, if any
+      let cx: number, gy: number;
+      if (at && prev && at.y === prev.y) {
+        cx = (prev.x1 + at.x0) / 2;                   // centered in the space between two words
+        gy = at.y;
+      } else if (at) {
+        cx = at.x0 - STAPLE_W / 2 - STAPLE_GAP;       // line start (leading gap or a wrap): just before the word
+        gy = at.y;
+      } else if (prev) {
+        cx = prev.x1 + STAPLE_W / 2 + STAPLE_GAP;     // trailing gap: just after the last word
+        gy = prev.y;
+      } else {
+        continue;
+      }
       const st = document.createElement("div");
       st.className = "box-cursor-staple";
-      st.style.cssText = `left:${gx - STAPLE_W / 2}px;top:${gy + TEXT_BASELINE - STAPLE_H}px;width:${STAPLE_W}px;height:${STAPLE_H}px;border-color:${color};`;
+      st.style.cssText = `left:${cx - STAPLE_W / 2}px;top:${gy + TEXT_BASELINE - STAPLE_H}px;width:${STAPLE_W}px;height:${STAPLE_H}px;border-color:${color};`;
       layer.appendChild(st);
     }
   }
