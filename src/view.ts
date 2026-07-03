@@ -125,7 +125,8 @@ function collectOccluders(box: Box, out: Set<string>): void {
 const helpMap: Record<string, string> = {
   "toolbarPolicy": "Controls toolbar visibility for sibling boxes. " +
     "Text: \"focus\" hides buttons until a box is tapped; \"always\" keeps them visible. " +
-    "Place inside a parent to configure all its children. Walks up the tree if not found.",
+    "Place inside a parent to configure all its children. Walks up the tree if not found. " +
+    "A linked box to a toolbarPolicy box counts too.",
   "render": "Child-box property: sets the rendering mode for its parent box. " +
     "Supported text values: \"svg\" — interprets the parent's text as inline SVG markup; " +
     "\"markdown\" — renders the parent's text as formatted Markdown (CommonMark). " +
@@ -156,10 +157,18 @@ function resolveToolbarPolicy(box: Box): ToolbarPolicy {
   while (cur !== null) {
     if (!isPointer(cur)) {
       const cfg = cur.children.find(c => c.title === "toolbarPolicy");
-      if (cfg && !isPointer(cfg.box)) {
-        const t = cfg.box.text.trim().toLowerCase();
-        if (t === "focus") return "focus";
-        if (t === "always") return "always";
+      if (cfg) {
+        // A linked (pointer) toolbarPolicy box is a transclusion of the real
+        // config box, so it must govern policy exactly as the target would;
+        // resolve through the pointer before reading its text.
+        const cfgBox = isPointer(cfg.box)
+          ? findBox(root, cfg.box.pointerToId)
+          : cfg.box;
+        if (cfgBox && !isPointer(cfgBox)) {
+          const t = cfgBox.text.trim().toLowerCase();
+          if (t === "focus") return "focus";
+          if (t === "always") return "always";
+        }
       }
     }
     cur = cur.parent;
