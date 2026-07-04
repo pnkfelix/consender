@@ -24,17 +24,59 @@ interface PersistedSerializedBox extends SerializedBox {
   redoStack: StackEntry[];
 }
 
+// Version of the persisted format written by this build. Bump it when the
+// stored shape changes incompatibly, and add a migration step to MIGRATIONS.
+export const PERSIST_VERSION = 1;
+
 interface PersistedState {
+  version: number;
   tree: { rootId: string; boxes: Record<string, PersistedSerializedBox> };
   worldId: string;
   nextId: number;
 }
 
+// Migrations indexed by the version they upgrade FROM; each returns data at
+// that version + 1. Data stored before the version field existed is version 0.
+const MIGRATIONS: Record<number, (state: any) => any> = {
+  // v0 → v1: make the version explicit. The v0 shapes that differ from v1
+  // (bare-op stack entries, `name`/`childIds` child formats, old op field
+  // names) are normalized by the tolerant readers below (migrateStackEntries,
+  // deserializeChildren) rather than eagerly rewritten here, because the same
+  // legacy shapes can appear nested inside op subtrees on undo stacks.
+  0: state => ({ ...state, version: 1 }),
+};
+
+// Runs parsed stored data through the migration pipeline up to
+// PERSIST_VERSION. Returns null when the data is unusable: written by a newer
+// build (version > PERSIST_VERSION) or no migration path exists.
+function upgradeToCurrent(state: any): PersistedState | null {
+  let version: number = typeof state?.version === "number" ? state.version : 0;
+  if (version > PERSIST_VERSION) return null;
+  let cur = state;
+  while (version < PERSIST_VERSION) {
+    const step = MIGRATIONS[version];
+    if (!step) return null;
+    cur = step(cur);
+    version = typeof cur.version === "number" ? cur.version : version + 1;
+  }
+  return cur as PersistedState;
+}
+
 function tryLoadFromKey(key: string): { root: Box; worldId: string } | null {
   const raw = localStorage.getItem(key);
   if (!raw) return null;
+  let parsed: unknown;
   try {
-    const state = JSON.parse(raw) as PersistedState;
+    parsed = JSON.parse(raw);
+  } catch {
+    localStorage.removeItem(key);
+    return null;
+  }
+  const state = upgradeToCurrent(parsed);
+  // Unsupported version (probably written by a newer deployment): start fresh
+  // but leave the stored data in place rather than destroying it.
+  if (!state) return null;
+  try {
     setNextId(state.nextId);
     return { root: deserializeFullTree(state.tree), worldId: state.worldId };
   } catch {
@@ -159,6 +201,7 @@ export function deserializeFullTree(data: PersistedState["tree"]): Box {
 
 export function persist(root: Box, worldId: string): void {
   const state: PersistedState = {
+    version: PERSIST_VERSION,
     tree: serializeFullTree(root),
     worldId,
     nextId: getNextId(),
