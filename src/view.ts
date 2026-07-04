@@ -1,7 +1,7 @@
 import { marked } from "marked";
 import { isBuiltinCommand } from "./script.js";
 import { parseColorWords, oklchToCss, blendColors, type Oklch } from "./color.js";
-import type { Box, Cursor, CursorAnchor, RegularBox } from "./model.js";
+import type { Box, Cursor, CursorAnchor, DisplayMode, RegularBox } from "./model.js";
 import { findBox, getBoxPathString, getBoxTitle, isPointer } from "./model.js";
 import { canUndo } from "./history.js";
 import {
@@ -436,6 +436,149 @@ function buildRenderToggleBtn(box: RegularBox, rawToggleId = box.id): HTMLButton
   return btn;
 }
 
+// ---- shared box-widget behavior ----
+//
+// Every box representation (desktop window/icon, mobile card/chip) shares the
+// same behavior for pointer resolution, focus/selection taps, and the ribbon
+// buttons; only the surrounding DOM differs. These helpers are that shared
+// behavior — the builders below compose them.
+
+// Resolves what a box displays: itself for a regular box, its target for a
+// pointer box (null when dangling). Also refreshes the pointer's stored path
+// so a later dangling state can say what it used to point at.
+function resolvePointer(box: Box): { effectiveBox: RegularBox | null; pointerTarget: RegularBox | null } {
+  if (!isPointer(box)) return { effectiveBox: box, pointerTarget: null };
+  const found = findBox(state.root, box.pointerToId);
+  const pointerTarget = found && !isPointer(found) ? found : null;
+  if (pointerTarget) box.pointerPath = getBoxPathString(pointerTarget);
+  return { effectiveBox: pointerTarget, pointerTarget };
+}
+
+// Marks the element with the box's id and current selection/focus state.
+// Occlusion shadows only apply to the absolutely-positioned desktop layout.
+function applyBoxStateClasses(el: HTMLElement, box: Box, opts: { occlusion?: boolean } = {}): void {
+  el.dataset.boxId = box.id;
+  if (state.selectedBoxIds.has(box.id)) el.classList.add("box-selected");
+  if (state.focusedBoxId === box.id) el.classList.add("box-focused");
+  if (focusedParentBoxId === box.id) el.classList.add("box-focus-parent");
+  if (opts.occlusion && occludingBoxIds.has(box.id)) el.classList.add("box-occluding");
+}
+
+// Focus/selection tap handling. A tap anywhere but a button focuses the box,
+// and in select mode also toggles its membership in the selection. When
+// `focusPolicy` is "focus", the focus-gaining tap eats the click so buttons
+// hidden by the policy don't fire on the same tap.
+function attachSelectFocusHandler(el: HTMLElement, box: Box, focusPolicy?: ToolbarPolicy): void {
+  el.addEventListener("pointerdown", (e: PointerEvent) => {
+    const onButton = !!(e.target as HTMLElement).closest("button");
+    const wasFocused = state.focusedBoxId === box.id;
+    if (!wasFocused && !onButton) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+    if (!onButton && state.mode === "select") {
+      if (state.selectedBoxIds.has(box.id)) state.selectedBoxIds.delete(box.id);
+      else state.selectedBoxIds.add(box.id);
+      updateSelection();
+    }
+    if (!wasFocused && focusPolicy === "focus" && !onButton) {
+      el.addEventListener("click", (ce) => ce.stopPropagation(), { capture: true, once: true });
+    }
+    e.stopPropagation();
+  });
+}
+
+// Expand/collapse toggle between icon and window display.
+function buildDisplayToggleBtn(box: Box, to: DisplayMode): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.className = "box-expand-toggle";
+  btn.title = to === "window" ? "expand" : "collapse";
+  btn.textContent = to === "window" ? "›" : "⌄";
+  btn.onclick = () => {
+    dispatch(mkSetDisplay(box, to));
+  };
+  return btn;
+}
+
+// Run button for a box carrying a script. Running establishes focus if
+// nothing is focused yet, so script words that read the focus register
+// (help, link) act on the box being run; the box is also passed as the
+// caller so lexical parameter resolution (nudgeBox) starts from it.
+function buildRunBtn(script: string, box: Box, extraClass?: string): HTMLButtonElement {
+  const btn = document.createElement("button");
+  if (extraClass) btn.className = extraClass;
+  btn.title = "run script";
+  btn.textContent = "▶";
+  btn.disabled = script.length === 0;
+  btn.addEventListener("pointerdown", (e: PointerEvent) => {
+    if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+    e.stopPropagation();
+  });
+  btn.onclick = () => {
+    if (!script) return;
+    if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
+    runBoxScript(script, box.id);
+  };
+  return btn;
+}
+
+function buildRenameBtn(box: Box): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.title = "rename";
+  btn.textContent = "✎";
+  btn.onclick = () => {
+    const newTitle = window.prompt("Title:", getBoxTitle(box));
+    if (newTitle !== null) {
+      dispatch(mkRenameBox(box, newTitle.trim()));
+    }
+  };
+  return btn;
+}
+
+// Zoom-in button; for a resolved pointer it instead navigates to the target's
+// context and focuses the target.
+function buildZoomBtn(box: Box, pointerTarget: RegularBox | null): HTMLButtonElement {
+  const btn = document.createElement("button");
+  if (isPointer(box) && pointerTarget) {
+    btn.title = "go to referenced box";
+    btn.textContent = "⤢";
+    btn.onclick = () => {
+      state.focusedBoxId = pointerTarget.id;
+      navigateTo(pointerTarget.parent ? pointerTarget.parent.id : pointerTarget.id);
+    };
+  } else {
+    btn.title = "zoom in";
+    btn.textContent = "⛶";
+    btn.onclick = () => {
+      navigateTo(box.id);
+    };
+  }
+  return btn;
+}
+
+function buildDeleteBtn(box: Box): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.title = isPointer(box) ? "unlink" : "delete";
+  btn.textContent = "✕";
+  btn.onclick = () => {
+    if (!box.parent) return;
+    deselectSubtree(box);
+    dispatch(mkRemoveBox(box));
+  };
+  return btn;
+}
+
+// Placeholder body for a pointer whose target no longer exists.
+function buildPointerMissing(box: Box): HTMLElement {
+  const msg = document.createElement("div");
+  msg.className = "box-pointer-missing";
+  msg.textContent = "⚠ reference not found";
+  if (isPointer(box) && box.pointerPath) {
+    const pathEl = document.createElement("div");
+    pathEl.className = "box-pointer-missing-path";
+    pathEl.textContent = box.pointerPath;
+    msg.appendChild(pathEl);
+  }
+  return msg;
+}
+
 export function mount(app: HTMLElement): void {
   console.log("[consender] mount called, app el:", app?.id);
   appEl = app;
@@ -552,22 +695,7 @@ function buildWorld(box: RegularBox): HTMLElement {
   };
 
   const worldScript = getBoxScript(box);
-  let runBtn: HTMLButtonElement | null = null;
-  if (worldScript !== null) {
-    runBtn = document.createElement("button");
-    runBtn.title = "run script";
-    runBtn.textContent = "▶";
-    runBtn.disabled = worldScript.length === 0;
-    runBtn.addEventListener("pointerdown", (e: PointerEvent) => {
-      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-      e.stopPropagation();
-    });
-    runBtn.onclick = () => {
-      if (!worldScript) return;
-      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-      runBoxScript(worldScript, box.id);
-    };
-  }
+  const runBtn = worldScript !== null ? buildRunBtn(worldScript, box) : null;
 
   const isRawMode = getBoxRenderMode(box) === "text" || state.rawViewBoxIds.has(box.id);
   let undoBtn: HTMLButtonElement | null = null;
@@ -730,14 +858,7 @@ function buildIcon(box: Box): HTMLElement {
 
   applyBoxColors(box, el, el);
 
-  const toggleBtn = document.createElement("button");
-  toggleBtn.className = "box-expand-toggle";
-  toggleBtn.title = "expand";
-  toggleBtn.textContent = "›";
-  toggleBtn.onclick = () => {
-    dispatch(mkSetDisplay(box, "window"));
-  };
-  el.appendChild(toggleBtn);
+  el.appendChild(buildDisplayToggleBtn(box, "window"));
 
   const label = document.createElement("span");
   label.className = "box-icon-label";
@@ -758,40 +879,13 @@ function buildIcon(box: Box): HTMLElement {
 
   const iconScript = getBoxScript(box);
   if (iconScript !== null) {
-    const runBtn = document.createElement("button");
-    runBtn.className = "box-run-btn";
-    runBtn.title = "run script";
-    runBtn.textContent = "▶";
-    runBtn.disabled = iconScript.length === 0;
-    runBtn.onclick = () => {
-      if (!iconScript) return;
-      runBoxScript(iconScript, box.id);
-    };
-    el.appendChild(runBtn);
+    el.appendChild(buildRunBtn(iconScript, box, "box-run-btn"));
   }
 
-  el.dataset.boxId = box.id;
   const policy = resolveToolbarPolicy(box);
   el.dataset.toolbarPolicy = policy;
-  if (state.selectedBoxIds.has(box.id)) el.classList.add("box-selected");
-  if (state.focusedBoxId === box.id) el.classList.add("box-focused");
-  if (focusedParentBoxId === box.id) el.classList.add("box-focus-parent");
-  if (occludingBoxIds.has(box.id)) el.classList.add("box-occluding");
-  el.addEventListener("pointerdown", (e: PointerEvent) => {
-    const onButton = !!(e.target as HTMLElement).closest("button");
-    const wasFocused = state.focusedBoxId === box.id;
-    if (!wasFocused && !onButton) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-    if (!onButton && state.mode === "select") {
-      if (state.selectedBoxIds.has(box.id)) state.selectedBoxIds.delete(box.id);
-      else state.selectedBoxIds.add(box.id);
-      updateSelection();
-    }
-    // Eat the click so buttons hidden by focus policy don't fire on the focus-gaining tap.
-    if (!wasFocused && policy === "focus" && !onButton) {
-      el.addEventListener("click", (ce) => ce.stopPropagation(), { capture: true, once: true });
-    }
-    e.stopPropagation();
-  });
+  applyBoxStateClasses(el, box, { occlusion: true });
+  attachSelectFocusHandler(el, box, policy);
 
   makeDraggable(el, box);
   return el;
@@ -955,19 +1049,20 @@ function selectionToCursor(text: string, selStart: number, selEnd: number): Curs
   return { kind: "gap", index: r.length };
 }
 
-// Opens the desktop text editor for a box, replacing the host's content with a
-// <textarea>. The box's cursor (if any) drives the edit: it seeds the caret /
-// selection on open, and on commit the final caret / selection becomes the
-// box's cursor — so editing at the cursor is the round trip. A box with no
-// cursor edits exactly as before. Cursor sync is navigation and is not recorded
-// on the undo stack (only the text change is).
-function mountTextEditor(host: HTMLElement, box: RegularBox): void {
+// Opens the text editor for a box, replacing the host's content with a
+// <textarea>. Shared by the desktop and mobile views (mobile passes an extra
+// class for its styling). The box's cursor (if any) drives the edit: it seeds
+// the caret / selection on open, and on commit the final caret / selection
+// becomes the box's cursor — so editing at the cursor is the round trip. A box
+// with no cursor edits exactly as before. Cursor sync is navigation and is not
+// recorded on the undo stack (only the text change is).
+function mountTextEditor(host: HTMLElement, box: RegularBox, extraClass?: string): void {
   const existing = host.querySelector(".box-text-editor") as HTMLTextAreaElement | null;
   if (existing) { existing.focus(); return; }
   host.innerHTML = "";
 
   const ta = document.createElement("textarea");
-  ta.className = "box-text-editor";
+  ta.className = extraClass ? `box-text-editor ${extraClass}` : "box-text-editor";
   ta.value = box.text;
   ta.placeholder = "Enter text…";
 
@@ -1142,57 +1237,17 @@ function buildTextLayer(box: RegularBox, bodyW = box.w, bodyH = box.h - WINDOW_B
 }
 
 function buildStackCard(box: Box): HTMLElement {
-  let pointerTarget: RegularBox | null = null;
-  let effectiveBox: RegularBox | null;
-  if (isPointer(box)) {
-    const found = findBox(state.root, box.pointerToId);
-    pointerTarget = (found && !isPointer(found)) ? found : null;
-    effectiveBox = pointerTarget;
-    if (pointerTarget) box.pointerPath = getBoxPathString(pointerTarget);
-  } else {
-    effectiveBox = box;
-  }
+  const { effectiveBox, pointerTarget } = resolvePointer(box);
 
   const card = document.createElement("div");
   card.className = isPointer(box) ? "mobile-card mobile-card-pointer" : "mobile-card";
-  card.dataset.boxId = box.id;
-  if (state.selectedBoxIds.has(box.id)) card.classList.add("box-selected");
-  if (state.focusedBoxId === box.id) card.classList.add("box-focused");
-  if (focusedParentBoxId === box.id) card.classList.add("box-focus-parent");
-
-  card.addEventListener("pointerdown", (e: PointerEvent) => {
-    const onButton = !!(e.target as HTMLElement).closest("button");
-    if (!onButton) {
-      const wasFocused = state.focusedBoxId === box.id;
-      if (!wasFocused) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-      if (state.mode === "select") {
-        if (state.selectedBoxIds.has(box.id)) state.selectedBoxIds.delete(box.id);
-        else state.selectedBoxIds.add(box.id);
-        updateSelection();
-      }
-    }
-    e.stopPropagation();
-  });
+  applyBoxStateClasses(card, box);
+  attachSelectFocusHandler(card, box);
 
   const bar = document.createElement("div");
   bar.className = "mobile-card-bar";
 
-  const cardToggleBtn = document.createElement("button");
-  cardToggleBtn.className = "box-expand-toggle";
-  if (box.display === "icon") {
-    cardToggleBtn.title = "expand";
-    cardToggleBtn.textContent = "›";
-    cardToggleBtn.onclick = () => {
-      dispatch(mkSetDisplay(box, "window"));
-    };
-  } else {
-    cardToggleBtn.title = "collapse";
-    cardToggleBtn.textContent = "⌄";
-    cardToggleBtn.onclick = () => {
-      dispatch(mkSetDisplay(box, "icon"));
-    };
-  }
-  bar.appendChild(cardToggleBtn);
+  bar.appendChild(buildDisplayToggleBtn(box, box.display === "icon" ? "window" : "icon"));
 
   if (isPointer(box)) {
     const glyph = document.createElement("span");
@@ -1210,50 +1265,12 @@ function buildStackCard(box: Box): HTMLElement {
   ribbon.className = "box-ribbon";
 
   const mobileScript = effectiveBox && !isPointer(box) ? getBoxScript(effectiveBox) : null;
-  if (mobileScript !== null) {
-    const runBtn = document.createElement("button");
-    runBtn.title = "run script";
-    runBtn.textContent = "▶";
-    runBtn.disabled = mobileScript.length === 0;
-    runBtn.addEventListener("pointerdown", (e: PointerEvent) => {
-      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-      e.stopPropagation();
-    });
-    runBtn.onclick = () => {
-      if (!mobileScript) return;
-      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-      runBoxScript(mobileScript);
-    };
-    ribbon.appendChild(runBtn);
+  if (mobileScript !== null && effectiveBox) {
+    ribbon.appendChild(buildRunBtn(mobileScript, effectiveBox));
   }
 
-  const fullBtn = document.createElement("button");
-  if (isPointer(box) && pointerTarget) {
-    fullBtn.title = "go to referenced box";
-    fullBtn.textContent = "⤢";
-    fullBtn.onclick = () => {
-      state.focusedBoxId = pointerTarget!.id;
-      navigateTo(pointerTarget!.parent ? pointerTarget!.parent.id : pointerTarget!.id);
-    };
-  } else {
-    fullBtn.title = "zoom in";
-    fullBtn.textContent = "⛶";
-    fullBtn.onclick = () => {
-      navigateTo(box.id);
-    };
-  }
-  ribbon.appendChild(fullBtn);
-
-  const renameBtn = document.createElement("button");
-  renameBtn.title = "rename";
-  renameBtn.textContent = "✎";
-  renameBtn.onclick = () => {
-    const newTitle = window.prompt("Title:", getBoxTitle(box));
-    if (newTitle !== null) {
-      dispatch(mkRenameBox(box, newTitle.trim()));
-    }
-  };
-  ribbon.appendChild(renameBtn);
+  ribbon.appendChild(buildZoomBtn(box, pointerTarget));
+  ribbon.appendChild(buildRenameBtn(box));
 
   let textBtn: HTMLButtonElement | null = null;
   if (effectiveBox && box.display !== "icon") {
@@ -1267,16 +1284,7 @@ function buildStackCard(box: Box): HTMLElement {
   const renderToggle = (effectiveBox && box.display !== "icon") ? buildRenderToggleBtn(effectiveBox, box.id) : null;
   if (renderToggle) ribbon.appendChild(renderToggle);
 
-  const delBtn = document.createElement("button");
-  delBtn.title = isPointer(box) ? "unlink" : "delete";
-  delBtn.textContent = "✕";
-  delBtn.onclick = () => {
-    if (!box.parent) return;
-    deselectSubtree(box);
-    const op = mkRemoveBox(box);
-    dispatch(op);
-  };
-  ribbon.appendChild(delBtn);
+  ribbon.appendChild(buildDeleteBtn(box));
 
   bar.appendChild(ribbon);
   card.appendChild(bar);
@@ -1290,16 +1298,7 @@ function buildStackCard(box: Box): HTMLElement {
   body.className = "mobile-card-body";
 
   if (isPointer(box) && !pointerTarget) {
-    const msg = document.createElement("div");
-    msg.className = "box-pointer-missing";
-    msg.textContent = "⚠ reference not found";
-    if (box.pointerPath) {
-      const pathEl = document.createElement("div");
-      pathEl.className = "box-pointer-missing-path";
-      pathEl.textContent = box.pointerPath;
-      msg.appendChild(pathEl);
-    }
-    body.appendChild(msg);
+    body.appendChild(buildPointerMissing(box));
   } else if (effectiveBox) {
     applyBoxColors(box, body, body);
     const isRendered = getBoxRenderMode(effectiveBox) !== "text" && !state.rawViewBoxIds.has(box.id);
@@ -1327,37 +1326,7 @@ function buildStackCard(box: Box): HTMLElement {
     if (textBtn) {
       const textTarget = effectiveBox;
       textBtn.onclick = () => {
-        const existing = body.querySelector(".box-text-editor") as HTMLTextAreaElement | null;
-        if (existing) { existing.focus(); return; }
-        body.innerHTML = "";
-
-        const ta = document.createElement("textarea");
-        ta.className = "box-text-editor mobile-text-editor";
-        ta.value = textTarget.text;
-        ta.placeholder = "Enter text…";
-
-        const prevText = textTarget.text;
-        let done = false;
-
-        const commit = () => {
-          if (done) return;
-          done = true;
-          if (ta.value !== prevText) {
-            applyAndRecord(mkSetBoxText(textTarget, ta.value));
-            clampCursors(textTarget);
-            persistView();
-          }
-          render();
-        };
-
-        ta.addEventListener("blur", commit);
-        ta.addEventListener("keydown", (ke: KeyboardEvent) => {
-          ke.stopPropagation();
-          if (ke.key === "Escape") { ke.preventDefault(); done = true; render(); }
-        });
-
-        body.appendChild(ta);
-        ta.focus();
+        mountTextEditor(body, textTarget, "mobile-text-editor");
       };
     }
   }
@@ -1367,36 +1336,12 @@ function buildStackCard(box: Box): HTMLElement {
 }
 
 function buildStackChip(box: Box): HTMLElement {
-  let pointerTarget: RegularBox | null = null;
-  let effectiveBox: RegularBox | null;
-  if (isPointer(box)) {
-    const found = findBox(state.root, box.pointerToId);
-    pointerTarget = (found && !isPointer(found)) ? found : null;
-    effectiveBox = pointerTarget;
-    if (pointerTarget) box.pointerPath = getBoxPathString(pointerTarget);
-  } else {
-    effectiveBox = box;
-  }
+  const { effectiveBox } = resolvePointer(box);
 
   const chip = document.createElement("div");
   chip.className = isPointer(box) ? "mobile-chip mobile-chip-pointer" : "mobile-chip";
-  chip.dataset.boxId = box.id;
-  if (state.selectedBoxIds.has(box.id)) chip.classList.add("box-selected");
-  if (state.focusedBoxId === box.id) chip.classList.add("box-focused");
-
-  chip.addEventListener("pointerdown", (e: PointerEvent) => {
-    const onButton = !!(e.target as HTMLElement).closest("button");
-    if (!onButton) {
-      const wasFocused = state.focusedBoxId === box.id;
-      if (!wasFocused) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-      if (state.mode === "select") {
-        if (state.selectedBoxIds.has(box.id)) state.selectedBoxIds.delete(box.id);
-        else state.selectedBoxIds.add(box.id);
-        updateSelection();
-      }
-    }
-    e.stopPropagation();
-  });
+  applyBoxStateClasses(chip, box);
+  attachSelectFocusHandler(chip, box);
 
   if (isPointer(box)) {
     const glyph = document.createElement("span");
@@ -1404,32 +1349,16 @@ function buildStackChip(box: Box): HTMLElement {
     chip.appendChild(glyph);
   }
 
-  const expandBtn = document.createElement("button");
-  expandBtn.className = "box-expand-toggle";
-  expandBtn.title = "expand";
-  expandBtn.textContent = "›";
-  expandBtn.onclick = () => {
-    dispatch(mkSetDisplay(box, "window"));
-  };
-  chip.appendChild(expandBtn);
+  chip.appendChild(buildDisplayToggleBtn(box, "window"));
 
   const label = document.createElement("span");
   label.className = "mobile-chip-label";
   label.textContent = getBoxTitle(box);
   chip.appendChild(label);
 
-  const chipScript = effectiveBox ? getBoxScript(effectiveBox) : null;
-  if (chipScript !== null) {
-    const runBtn = document.createElement("button");
-    runBtn.className = "box-run-btn";
-    runBtn.textContent = "▶";
-    runBtn.title = "run script";
-    runBtn.disabled = chipScript.length === 0;
-    runBtn.onclick = () => {
-      if (!chipScript) return;
-      runBoxScript(chipScript);
-    };
-    chip.appendChild(runBtn);
+  const chipScript = effectiveBox && !isPointer(box) ? getBoxScript(effectiveBox) : null;
+  if (chipScript !== null && effectiveBox) {
+    chip.appendChild(buildRunBtn(chipScript, effectiveBox, "box-run-btn"));
   }
 
   return chip;
@@ -1455,20 +1384,7 @@ function buildStackList(parent: RegularBox): HTMLElement {
 }
 
 function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
-  // Resolve effective content source: for a pointer box it's the target; for a
-  // regular box it's itself. null means the pointer target wasn't found.
-  let effectiveBox: RegularBox | null;
-  let pointerTarget: RegularBox | null = null;
-  if (isPointer(box)) {
-    const found = findBox(state.root, box.pointerToId);
-    pointerTarget = (found && !isPointer(found)) ? found : null;
-    effectiveBox = pointerTarget;
-    if (pointerTarget) {
-      box.pointerPath = getBoxPathString(pointerTarget);
-    }
-  } else {
-    effectiveBox = box;
-  }
+  const { effectiveBox, pointerTarget } = resolvePointer(box);
 
   // Screen rect of this box's body (below the title bar). Used to skip
   // children that fall outside the viewport, which terminates pointer cycles.
@@ -1485,45 +1401,20 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
 
   const el = document.createElement("div");
   el.className = isPointer(box) ? "box-window box-pointer" : "box-window";
-  el.dataset.boxId = box.id;
   const policy = resolveToolbarPolicy(box);
   el.dataset.toolbarPolicy = policy;
-  if (state.selectedBoxIds.has(box.id)) el.classList.add("box-selected");
-  if (state.focusedBoxId === box.id) el.classList.add("box-focused");
-  if (focusedParentBoxId === box.id) el.classList.add("box-focus-parent");
-  if (occludingBoxIds.has(box.id)) el.classList.add("box-occluding");
+  applyBoxStateClasses(el, box, { occlusion: true });
   el.style.left = `${box.x}px`;
   el.style.top = `${box.y}px`;
   el.style.width = `${box.w}px`;
   el.style.height = `${box.h}px`;
 
-  el.addEventListener("pointerdown", (e: PointerEvent) => {
-    const onButton = !!(e.target as HTMLElement).closest("button");
-    const wasFocused = state.focusedBoxId === box.id;
-    if (!wasFocused && !onButton) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-    if (!onButton && state.mode === "select") {
-      if (state.selectedBoxIds.has(box.id)) state.selectedBoxIds.delete(box.id);
-      else state.selectedBoxIds.add(box.id);
-      updateSelection();
-    }
-    // Eat the click so buttons hidden by focus policy don't fire on the focus-gaining tap.
-    if (!wasFocused && policy === "focus" && !onButton) {
-      el.addEventListener("click", (ce) => ce.stopPropagation(), { capture: true, once: true });
-    }
-    e.stopPropagation();
-  });
+  attachSelectFocusHandler(el, box, policy);
 
   const bar = document.createElement("div");
   bar.className = "box-titlebar box-window-bar";
 
-  const winToggleBtn = document.createElement("button");
-  winToggleBtn.className = "box-expand-toggle";
-  winToggleBtn.title = "collapse";
-  winToggleBtn.textContent = "⌄";
-  winToggleBtn.onclick = () => {
-    dispatch(mkSetDisplay(box, "icon"));
-  };
-  bar.appendChild(winToggleBtn);
+  bar.appendChild(buildDisplayToggleBtn(box, "icon"));
 
   if (isPointer(box)) {
     const glyph = document.createElement("span");
@@ -1542,50 +1433,12 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
 
   // For non-pointer boxes, expose the script run button if tagged.
   const windowScript = !isPointer(box) && effectiveBox ? getBoxScript(effectiveBox) : null;
-  if (windowScript !== null) {
-    const runBtn = document.createElement("button");
-    runBtn.title = "run script";
-    runBtn.textContent = "▶";
-    runBtn.disabled = windowScript.length === 0;
-    runBtn.addEventListener("pointerdown", (e: PointerEvent) => {
-      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-      e.stopPropagation();
-    });
-    runBtn.onclick = () => {
-      if (!windowScript) return;
-      if (state.focusedBoxId === null) { state.focusedBoxId = box.id; updateFocusHighlight(); }
-      runBoxScript(windowScript, effectiveBox!.id);
-    };
-    ribbon.appendChild(runBtn);
+  if (windowScript !== null && effectiveBox) {
+    ribbon.appendChild(buildRunBtn(windowScript, effectiveBox));
   }
 
-  const renameBtn = document.createElement("button");
-  renameBtn.title = "rename";
-  renameBtn.textContent = "✎";
-  renameBtn.onclick = () => {
-    const newTitle = window.prompt("Title:", getBoxTitle(box));
-    if (newTitle !== null) {
-      dispatch(mkRenameBox(box, newTitle.trim()));
-    }
-  };
-  ribbon.appendChild(renameBtn);
-
-  const fullBtn = document.createElement("button");
-  if (isPointer(box) && pointerTarget) {
-    fullBtn.title = "go to referenced box";
-    fullBtn.textContent = "⤢";
-    fullBtn.onclick = () => {
-      state.focusedBoxId = pointerTarget.id;
-      navigateTo(pointerTarget.parent ? pointerTarget.parent.id : pointerTarget.id);
-    };
-  } else {
-    fullBtn.title = "zoom in";
-    fullBtn.textContent = "⛶";
-    fullBtn.onclick = () => {
-      navigateTo(box.id);
-    };
-  }
-  ribbon.appendChild(fullBtn);
+  ribbon.appendChild(buildRenameBtn(box));
+  ribbon.appendChild(buildZoomBtn(box, pointerTarget));
 
   const isRawModeW = !effectiveBox || getBoxRenderMode(effectiveBox) === "text" || state.rawViewBoxIds.has(box.id);
 
@@ -1636,16 +1489,7 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
     }
   }
 
-  const delBtn = document.createElement("button");
-  delBtn.title = isPointer(box) ? "unlink" : "delete";
-  delBtn.textContent = "✕";
-  delBtn.onclick = () => {
-    if (!box.parent) return;
-    deselectSubtree(box);
-    const op = mkRemoveBox(box);
-    dispatch(op);
-  };
-  ribbon.appendChild(delBtn);
+  ribbon.appendChild(buildDeleteBtn(box));
 
   bar.appendChild(ribbon);
   el.appendChild(bar);
@@ -1655,16 +1499,7 @@ function buildWindow(box: Box, parentBodyRect: ScreenRect): HTMLElement {
   applyBoxColors(box, body, body);
 
   if (isPointer(box) && !pointerTarget) {
-    const msg = document.createElement("div");
-    msg.className = "box-pointer-missing";
-    msg.textContent = "⚠ reference not found";
-    body.appendChild(msg);
-    if (box.pointerPath) {
-      const pathEl = document.createElement("div");
-      pathEl.className = "box-pointer-missing-path";
-      pathEl.textContent = box.pointerPath;
-      body.appendChild(pathEl);
-    }
+    body.appendChild(buildPointerMissing(box));
   } else if (effectiveBox) {
     const tooSmall = box.w < MIN_BODY_W || (box.h - WINDOW_BAR_H) < MIN_BODY_H;
     const isRenderedWindow = getBoxRenderMode(effectiveBox) !== "text" && !state.rawViewBoxIds.has(box.id);
