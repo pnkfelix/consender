@@ -2,22 +2,11 @@
 // recorded on, undo/redo stack behavior, guards, and full-tree persistence.
 
 import { describe, expect, it } from "vitest";
-import { addChild, createRoot, getNextId, setNextId } from "../src/model.js";
+import { addChild, createRoot, findBox, getNextId, setNextId } from "../src/model.js";
 import type { RegularBox } from "../src/model.js";
-import {
-  canUndo,
-  findBox,
-  loadOrInit,
-  mkAddBox,
-  mkMoveBox,
-  mkSetBoxText,
-  mkWrapInParent,
-  persist,
-  recordOn,
-  redoBox,
-  serializeFullTree,
-  undoBox,
-} from "../src/history.js";
+import { canUndo, recordOn, redoBox, undoBox } from "../src/history.js";
+import { mkAddBox, mkMoveBox, mkSetBoxText, mkWrapInParent } from "../src/ops.js";
+import { loadOrInit, persist, serializeFullTree } from "../src/persistence.js";
 
 function buildTree(): { root: RegularBox; a: RegularBox; b: RegularBox } {
   setNextId(1);
