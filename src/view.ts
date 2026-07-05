@@ -139,16 +139,16 @@ const helpMap: Record<string, string> = {
     "or an \"oklch\" child box carrying L, C, H number boxes.",
   "oklch": "Color value: as a child of a backgroundColor/textColor box, carries L (0–1), C (0+), and " +
     "H (0–360°) number boxes specifying a color directly in the OKLCH perceptual color space.",
-  "kind": "Child-box property: declares the parent box's receive/produce policy. " +
+  "channelPolicy": "Child-box property: declares the parent box's receive/produce policy. " +
     "Text values: \"stack\" — items are the parent's text lines, last line on top; receiving pushes a line, producing pops one. " +
     "\"cell\" — receiving replaces the parent's text, producing yields it. " +
-    "A box with no kind discards what it receives and produces its own text.",
+    "A box with no channelPolicy discards what it receives and produces its own text.",
   "produce": "Script word: asks the focused box to produce a value into the script's working register. " +
     "A stack box pops its top line; a cell or plain box yields its text; an empty box produces nothing.",
   "send": "Script word: sends the working register's value to every selected box via its receive policy: " +
     "a stack box pushes it, a cell box replaces its text, a plain box discards it.",
   "builtinLabels": "Built-in labels: world, box, group, toolbarPolicy, render, script, " +
-    "backgroundColor, textColor, oklch, kind.",
+    "backgroundColor, textColor, oklch, channelPolicy.",
   "builtinCommands": "Primitive script commands: help, iconify, windowify, clear-selection, link, darkTheme, lightTheme, nudgeBox, produce, send.",
 };
 

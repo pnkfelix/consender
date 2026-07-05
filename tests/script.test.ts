@@ -16,19 +16,19 @@ function world(): RegularBox {
   return root;
 }
 
-function withKind(parent: RegularBox, title: string, kind: string, text = ""): RegularBox {
+function withPolicy(parent: RegularBox, title: string, policy: string, text = ""): RegularBox {
   const box = addChild(parent, title);
   box.text = text;
-  const kindChild = addChild(box, "kind");
-  kindChild.text = kind;
+  const policyChild = addChild(box, "channelPolicy");
+  policyChild.text = policy;
   return box;
 }
 
 describe("produce / send", () => {
   it("pops the focused stack into a selected cell", () => {
     const root = world();
-    const stack = withKind(root, "s", "stack", "a\nb");
-    const cell = withKind(root, "c", "cell", "old");
+    const stack = withPolicy(root, "s", "stack", "a\nb");
+    const cell = withPolicy(root, "c", "cell", "old");
 
     runScript("produce send", root, root.id, new Set([cell.id]), stack.id);
     expect(cell.text).toBe("b");
@@ -41,8 +41,8 @@ describe("produce / send", () => {
 
   it("underflow leaves the register empty and send is a no-op", () => {
     const root = world();
-    const stack = withKind(root, "s", "stack", "");
-    const cell = withKind(root, "c", "cell", "untouched");
+    const stack = withPolicy(root, "s", "stack", "");
+    const cell = withPolicy(root, "c", "cell", "untouched");
 
     runScript("produce send", root, root.id, new Set([cell.id]), stack.id);
     expect(cell.text).toBe("untouched");
@@ -50,8 +50,8 @@ describe("produce / send", () => {
 
   it("two produces in one run pop two different items (eager ops)", () => {
     const root = world();
-    const stack = withKind(root, "s", "stack", "1\n2");
-    const cell = withKind(root, "c", "cell");
+    const stack = withPolicy(root, "s", "stack", "1\n2");
+    const cell = withPolicy(root, "c", "cell");
 
     // Second produce/send overwrites the cell with the deeper item.
     runScript("produce send produce send", root, root.id, new Set([cell.id]), stack.id);
@@ -61,8 +61,8 @@ describe("produce / send", () => {
 
   it("send to a stack pushes; send to a plain box discards", () => {
     const root = world();
-    const source = withKind(root, "src", "cell", "value");
-    const sink = withKind(root, "snk", "stack", "base");
+    const source = withPolicy(root, "src", "cell", "value");
+    const sink = withPolicy(root, "snk", "stack", "base");
     const plain = addChild(root, "p");
     plain.text = "keep";
 
@@ -74,8 +74,8 @@ describe("produce / send", () => {
 
   it("produce resolves a focused pointer to its target", () => {
     const root = world();
-    const stack = withKind(root, "s", "stack", "top");
-    const cell = withKind(root, "c", "cell");
+    const stack = withPolicy(root, "s", "stack", "top");
+    const cell = withPolicy(root, "c", "cell");
     const alias = addChild(root, "alias");
     // Rebuild the alias as a pointer to the stack.
     root.children[root.children.length - 1] = {
@@ -119,7 +119,7 @@ describe("nudgeBox parameters via produce", () => {
   it("a stack parameter box feeds successive invocations", () => {
     const root = world();
     const { scriptBox, target } = mover(root);
-    const dx = withKind(scriptBox, "dx", "stack", "10\n20");
+    const dx = withPolicy(scriptBox, "dx", "stack", "10\n20");
 
     runScript("nudgeBox", root, root.id, new Set([target.id]), null, scriptBox.id);
     expect(target.x).toBe(120); // popped 20
@@ -151,7 +151,7 @@ describe("script runs and undo", () => {
     const root = world();
     const scriptBox = addChild(root, "mover");
     scriptBox.text = "nudgeBox";
-    const dx = withKind(scriptBox, "dx", "stack", "10\n20");
+    const dx = withPolicy(scriptBox, "dx", "stack", "10\n20");
     const target = addChild(root, "target");
     target.x = 100;
 

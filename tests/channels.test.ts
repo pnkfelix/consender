@@ -1,11 +1,11 @@
-// Unit tests for the box-kind vocabulary: kind declaration via a `kind`
-// child, and the receive/produce policies of stack, cell, and plain boxes.
+// Unit tests for channel policies: declaration via a `channelPolicy` child,
+// and the receive/produce behavior of stack, cell, and plain boxes.
 
 import { describe, expect, it } from "vitest";
 import { addChild, createRoot, setNextId } from "../src/model.js";
 import type { Box, RegularBox } from "../src/model.js";
 import { applyOp } from "../src/ops.js";
-import { getBoxKind, produce, receive } from "../src/kinds.js";
+import { getChannelPolicy, produce, receive } from "../src/channels.js";
 
 function mkBox(): { root: RegularBox; box: RegularBox } {
   setNextId(1);
@@ -14,9 +14,9 @@ function mkBox(): { root: RegularBox; box: RegularBox } {
   return { root, box };
 }
 
-function declareKind(box: RegularBox, kind: string): void {
-  const kindChild = addChild(box, "kind");
-  kindChild.text = kind;
+function declarePolicy(box: RegularBox, policy: string): void {
+  const policyChild = addChild(box, "channelPolicy");
+  policyChild.text = policy;
 }
 
 // Applies the ops a policy returned, against the tree they came from.
@@ -24,42 +24,42 @@ function apply(root: Box, ops: ReturnType<typeof receive>): void {
   for (const op of ops) applyOp(root, root.id, op);
 }
 
-describe("getBoxKind", () => {
-  it("defaults to plain without a kind child", () => {
+describe("getChannelPolicy", () => {
+  it("defaults to plain without a channelPolicy child", () => {
     const { box } = mkBox();
-    expect(getBoxKind(box)).toBe("plain");
+    expect(getChannelPolicy(box)).toBe("plain");
   });
 
-  it("reads stack and cell from the kind child's text", () => {
+  it("reads stack and cell from the channelPolicy child's text", () => {
     const { box } = mkBox();
-    const kindChild = addChild(box, "kind");
-    kindChild.text = "stack";
-    expect(getBoxKind(box)).toBe("stack");
-    kindChild.text = "cell";
-    expect(getBoxKind(box)).toBe("cell");
+    const policyChild = addChild(box, "channelPolicy");
+    policyChild.text = "stack";
+    expect(getChannelPolicy(box)).toBe("stack");
+    policyChild.text = "cell";
+    expect(getChannelPolicy(box)).toBe("cell");
   });
 
   it("is case- and whitespace-insensitive", () => {
     const { box } = mkBox();
-    declareKind(box, "  Stack \n");
-    expect(getBoxKind(box)).toBe("stack");
+    declarePolicy(box, "  Stack \n");
+    expect(getChannelPolicy(box)).toBe("stack");
   });
 
-  it("treats an unknown kind as plain", () => {
+  it("treats an unknown policy as plain", () => {
     const { box } = mkBox();
-    declareKind(box, "teleporter");
-    expect(getBoxKind(box)).toBe("plain");
+    declarePolicy(box, "teleporter");
+    expect(getChannelPolicy(box)).toBe("plain");
   });
 
-  it("ignores a pointer kind child", () => {
+  it("ignores a pointer channelPolicy child", () => {
     const { box } = mkBox();
     const ptr: Box = {
       id: "ptr1", display: "window", parent: box,
       x: 0, y: 0, w: 10, h: 10,
       pointerToId: "nowhere", undoStack: [], redoStack: [],
     };
-    box.children.push({ title: "kind", box: ptr });
-    expect(getBoxKind(box)).toBe("plain");
+    box.children.push({ title: "channelPolicy", box: ptr });
+    expect(getChannelPolicy(box)).toBe("plain");
   });
 });
 
@@ -88,7 +88,7 @@ describe("plain box (discard / produce-at-rest)", () => {
 describe("cell box (replace / yield)", () => {
   it("receive replaces the text via an op", () => {
     const { root, box } = mkBox();
-    declareKind(box, "cell");
+    declarePolicy(box, "cell");
     box.text = "old";
     apply(root, receive(box, "new"));
     expect(box.text).toBe("new");
@@ -96,7 +96,7 @@ describe("cell box (replace / yield)", () => {
 
   it("produce yields the text without consuming it", () => {
     const { box } = mkBox();
-    declareKind(box, "cell");
+    declarePolicy(box, "cell");
     box.text = "held";
     expect(produce(box)).toEqual({ value: "held", ops: [] });
     expect(produce(box)).toEqual({ value: "held", ops: [] });
@@ -106,7 +106,7 @@ describe("cell box (replace / yield)", () => {
 describe("stack box (push / pop)", () => {
   it("receive pushes lines; produce pops them LIFO", () => {
     const { root, box } = mkBox();
-    declareKind(box, "stack");
+    declarePolicy(box, "stack");
 
     apply(root, receive(box, "first"));
     apply(root, receive(box, "second"));
@@ -125,7 +125,7 @@ describe("stack box (push / pop)", () => {
 
   it("underflows (null) when empty", () => {
     const { box } = mkBox();
-    declareKind(box, "stack");
+    declarePolicy(box, "stack");
     expect(produce(box)).toBeNull();
     box.text = "   \n  ";
     expect(produce(box)).toBeNull();
@@ -133,7 +133,7 @@ describe("stack box (push / pop)", () => {
 
   it("produce without applying the pop op does not mutate", () => {
     const { box } = mkBox();
-    declareKind(box, "stack");
+    declarePolicy(box, "stack");
     box.text = "a\nb";
     const r = produce(box)!;
     expect(r.value).toBe("b");
@@ -142,7 +142,7 @@ describe("stack box (push / pop)", () => {
 
   it("normalizes blank lines when pushing", () => {
     const { root, box } = mkBox();
-    declareKind(box, "stack");
+    declarePolicy(box, "stack");
     box.text = "a\n\n  b  \n";
     apply(root, receive(box, "c"));
     expect(box.text).toBe("a\nb\nc");

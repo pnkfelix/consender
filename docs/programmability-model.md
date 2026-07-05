@@ -4,16 +4,16 @@ Status: **design notes / first slice implemented.** Captured from a design
 conversation on 2026-06-13. This is a sketch of an operational model, plus the
 open decisions it implies.
 
-Implemented so far (`src/kinds.ts`, `src/script.ts`): the beginnings of the
-box-kind vocabulary — `stack` (receive=push, produce=pop, items are text
-lines) and `cell` (receive=replace, produce=yield), declared by a `kind`
-child box, with the plain box as discard/produce-at-rest default; a per-run
-`working` register in the script context with `produce`/`send` words; and
-`nudgeBox` parameter resolution re-expressed as asking the parameter box to
-produce (so a stack-box parameter feeds successive invocations). Everything
-lands as ordinary Ops, so the policies are undoable and persisted for free.
-The rest — sources/sinks as slots, activations, actor/focus registers —
-remains design.
+Implemented so far (`src/channels.ts`, `src/script.ts`): the beginnings of
+the box-kind vocabulary — `stack` (receive=push, produce=pop, items are text
+lines) and `cell` (receive=replace, produce=yield), declared by a
+`channelPolicy` child box, with the plain box as discard/produce-at-rest
+default; a per-run `working` register in the script context with
+`produce`/`send` words; and `nudgeBox` parameter resolution re-expressed as
+asking the parameter box to produce (so a stack-box parameter feeds
+successive invocations). Everything lands as ordinary Ops, so the policies
+are undoable and persisted for free. The rest — sources/sinks as slots,
+activations, actor/focus registers — remains design.
 
 ## Goal
 

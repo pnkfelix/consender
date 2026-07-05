@@ -2,7 +2,7 @@ import { applyOp, mkAddBox, mkAddPointer, mkMoveBox, mkReorderChild, mkResizeBox
 import { persist } from "./persistence.js";
 import type { Box, Op, RegularBox } from "./model.js";
 import { findBox, getBoxTitle, isPointer } from "./model.js";
-import { produce, receive } from "./kinds.js";
+import { produce, receive } from "./channels.js";
 
 // The context one script run executes in. Ops are applied eagerly as words
 // emit them, so successive words observe each other's effects — two produces
