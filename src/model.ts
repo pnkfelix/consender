@@ -154,6 +154,23 @@ export function getBoxTitle(box: Box): string {
   return nc?.title ?? "";
 }
 
+export function findBox(root: Box, id: string): Box | null {
+  if (root.id === id) return root;
+  if (isPointer(root)) return null;
+  for (const { box: child } of root.children) {
+    const found = findBox(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function getBoxPathString(box: Box): string {
+  const parts: string[] = [];
+  let b: Box | null = box;
+  while (b) { parts.unshift(getBoxTitle(b)); b = b.parent; }
+  return parts.join(" › ");
+}
+
 export function createBox(parent: RegularBox | null): RegularBox {
   return {
     id: freshId(),

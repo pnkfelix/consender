@@ -2,11 +2,9 @@ import { marked } from "marked";
 import { isBuiltinCommand } from "./script.js";
 import { parseColorWords, oklchToCss, blendColors, type Oklch } from "./color.js";
 import type { Box, Cursor, CursorAnchor, RegularBox } from "./model.js";
-import { getBoxTitle, isPointer } from "./model.js";
+import { findBox, getBoxPathString, getBoxTitle, isPointer } from "./model.js";
+import { canUndo } from "./history.js";
 import {
-  canUndo,
-  findBox,
-  getBoxPathString,
   mkAddBox,
   mkCollapseBox,
   mkGroupBoxes,
@@ -17,7 +15,8 @@ import {
   mkSetBoxText,
   mkSetDisplay,
   mkWrapInParent,
-} from "./history.js";
+} from "./ops.js";
+import { ICON_APPROX_H, ICON_APPROX_W, NEW_BOX_H, NEW_BOX_W, WINDOW_BAR_H } from "./geometry.js";
 import {
   applyAndRecord,
   dispatch,
@@ -56,12 +55,6 @@ let occludingBoxIds = new Set<string>();
 // (each recursion adds at least WINDOW_BAR_H to the screen-Y).
 type ScreenRect = { x: number; y: number; w: number; h: number };
 
-// Approximate footprint of a box in its parent's coordinate space. Windows use
-// their stored geometry; icons are measured (see iconWidth) since their width
-// depends on the title plus an optional inline ": value".
-const ICON_OCCLUSION_W = 120;
-const ICON_OCCLUSION_H = 44;
-
 // Shared canvas context for measuring icon label widths in the monospace font.
 let measureCtx: CanvasRenderingContext2D | null = null;
 function getMeasureCtx(): CanvasRenderingContext2D | null {
@@ -80,7 +73,7 @@ function getMeasureCtx(): CanvasRenderingContext2D | null {
 // run button adds another gap(6) + btn(26) = 32.
 function iconWidth(box: Box): number {
   const ctx = getMeasureCtx();
-  if (!ctx) return ICON_OCCLUSION_W;
+  if (!ctx) return ICON_APPROX_W;
   const v = iconValueWord(box);
   const extra = v !== null ? ctx.measureText(": " + v).width : 0;
   const hasScript = getBoxScript(box) !== null;
@@ -95,7 +88,7 @@ function iconWidth(box: Box): number {
 
 function boxFootprint(box: Box): { x: number; y: number; w: number; h: number } {
   if (box.display === "window") return { x: box.x, y: box.y, w: box.w, h: box.h };
-  return { x: box.x, y: box.y, w: iconWidth(box), h: ICON_OCCLUSION_H };
+  return { x: box.x, y: box.y, w: iconWidth(box), h: ICON_APPROX_H };
 }
 
 function footprintsOverlap(
@@ -804,7 +797,6 @@ function buildIcon(box: Box): HTMLElement {
   return el;
 }
 
-const WINDOW_BAR_H = 44;
 const MIN_BODY_W = 120;
 const MIN_BODY_H = 50;
 const BODY_PAD = 6;
@@ -1032,7 +1024,7 @@ function buildTextLayer(box: RegularBox, bodyW = box.w, bodyH = box.h - WINDOW_B
     x: c.x,
     y: c.y,
     w: c.display === "window" ? c.w : iconWidth(c),
-    h: c.display === "window" ? c.h : ICON_OCCLUSION_H,
+    h: c.display === "window" ? c.h : ICON_APPROX_H,
   }));
 
   // Split into paragraphs on newlines; each paragraph word-wraps independently.
@@ -1978,8 +1970,8 @@ function isClosedLasso(points: Pt[]): boolean {
 function findEncircledBoxes(world: RegularBox, polygon: Pt[], boundsFilter?: { w: number; h: number }): Box[] {
   return world.children
     .filter(({ box: child }) => {
-      const cx = child.x + (child.display === "window" ? child.w / 2 : 60);
-      const cy = child.y + (child.display === "window" ? child.h / 2 : 22);
+      const cx = child.x + (child.display === "window" ? child.w : ICON_APPROX_W) / 2;
+      const cy = child.y + (child.display === "window" ? child.h : ICON_APPROX_H) / 2;
       if (boundsFilter && (cx < 0 || cy < 0 || cx > boundsFilter.w || cy > boundsFilter.h)) return false;
       return pointInPolygon(cx, cy, polygon);
     })
@@ -2004,21 +1996,21 @@ function computePreviewRect(world: RegularBox, points: Pt[], boundsFilter?: { w:
   if (encircled.length > 0) {
     const minX = Math.min(...encircled.map(b => b.x));
     const minY = Math.min(...encircled.map(b => b.y));
-    const maxX = Math.max(...encircled.map(b => b.x + (b.display === "window" ? b.w : 120)));
-    const maxY = Math.max(...encircled.map(b => b.y + (b.display === "window" ? b.h : 44)));
+    const maxX = Math.max(...encircled.map(b => b.x + (b.display === "window" ? b.w : ICON_APPROX_W)));
+    const maxY = Math.max(...encircled.map(b => b.y + (b.display === "window" ? b.h : ICON_APPROX_H)));
     return {
       x: minX - PADDING,
       y: minY - PADDING - WINDOW_BAR_H,
-      w: Math.max(180, maxX - minX + 2 * PADDING),
-      h: Math.max(130, WINDOW_BAR_H + maxY - minY + 2 * PADDING),
+      w: Math.max(NEW_BOX_W, maxX - minX + 2 * PADDING),
+      h: Math.max(NEW_BOX_H, WINDOW_BAR_H + maxY - minY + 2 * PADDING),
     };
   }
   const xs = points.map(p => p.x);
   const ys = points.map(p => p.y);
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
   const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-  const w = 180;
-  const h = WINDOW_BAR_H + 130;
+  const w = NEW_BOX_W;
+  const h = WINDOW_BAR_H + NEW_BOX_H;
   return { x: cx - w / 2, y: cy - h / 2, w, h };
 }
 
