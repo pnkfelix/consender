@@ -13,7 +13,8 @@
 // only insists that *model* mutations go through dispatch/undoOn/redoOn.
 
 import type { Box, Op } from "./model.js";
-import { loadOrInit, persist, recordOn, redoBox, undoBox } from "./history.js";
+import { recordOn, redoBox, undoBox } from "./history.js";
+import { loadOrInit, persist } from "./persistence.js";
 import { runScript } from "./script.js";
 
 export type Mode = "select" | "act";

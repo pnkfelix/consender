@@ -1,6 +1,7 @@
-import { applyOp, findBox, mkAddBox, mkAddPointer, mkMoveBox, mkReorderChild, mkResizeBox, mkSetDisplay, persist } from "./history.js";
+import { applyOp, mkAddBox, mkAddPointer, mkMoveBox, mkReorderChild, mkResizeBox, mkSetDisplay } from "./ops.js";
+import { persist } from "./persistence.js";
 import type { Box, DisplayMode, Op, RegularBox } from "./model.js";
-import { getBoxTitle, isPointer } from "./model.js";
+import { findBox, getBoxTitle, isPointer } from "./model.js";
 
 interface ScriptContext {
   root: Box;

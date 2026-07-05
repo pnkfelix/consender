@@ -3,12 +3,11 @@
 // These invariants are what the per-box undo stacks rely on.
 
 import { describe, expect, it } from "vitest";
-import { addChild, createRoot, isPointer, setNextId } from "../src/model.js";
+import { addChild, createRoot, findBox, isPointer, setNextId } from "../src/model.js";
 import type { Box, Op, RegularBox } from "../src/model.js";
 import {
   applyOp,
   deserializeOpSubtree,
-  findBox,
   invertOp,
   mkAddBox,
   mkAddPointer,
@@ -23,7 +22,7 @@ import {
   mkSetDisplay,
   mkWrapInParent,
   serializeOpSubtree,
-} from "../src/history.js";
+} from "../src/ops.js";
 
 // A small deterministic tree:
 //   root ─ a ─ a1
