@@ -103,6 +103,87 @@ describe("cell box (replace / yield)", () => {
   });
 });
 
+describe("queue box (push / shift)", () => {
+  it("receive appends; produce removes from the front (FIFO)", () => {
+    const { root, box } = mkBox();
+    declarePolicy(box, "queue");
+
+    apply(root, receive(box, "first"));
+    apply(root, receive(box, "second"));
+    expect(box.text).toBe("first\nsecond");
+
+    const take1 = produce(box)!;
+    expect(take1.value).toBe("first");
+    apply(root, take1.ops);
+    expect(box.text).toBe("second");
+
+    const take2 = produce(box)!;
+    expect(take2.value).toBe("second");
+    apply(root, take2.ops);
+    expect(box.text).toBe("");
+    expect(produce(box)).toBeNull(); // underflow
+  });
+});
+
+describe("cycle box (yield in order without consuming)", () => {
+  it("produces lines in order, wrapping, via a reified cursor child", () => {
+    const { root, box } = mkBox();
+    declarePolicy(box, "cycle");
+    box.text = "a\nb\nc";
+
+    // First produce yields line 1 and creates the "next" cursor child.
+    const p1 = produce(box)!;
+    expect(p1.value).toBe("a");
+    apply(root, p1.ops);
+    const cursor = box.children.find(c => c.title === "next");
+    expect(cursor).toBeDefined();
+    expect((cursor!.box as RegularBox).text).toBe("2");
+    expect(box.text).toBe("a\nb\nc"); // nothing consumed
+
+    const p2 = produce(box)!;
+    expect(p2.value).toBe("b");
+    apply(root, p2.ops);
+    expect((cursor!.box as RegularBox).text).toBe("3");
+
+    const p3 = produce(box)!;
+    expect(p3.value).toBe("c");
+    apply(root, p3.ops);
+    expect((cursor!.box as RegularBox).text).toBe("1"); // wrapped
+
+    const p4 = produce(box)!;
+    expect(p4.value).toBe("a");
+    expect(box.text).toBe("a\nb\nc");
+  });
+
+  it("respects a hand-edited cursor and wraps out-of-range values", () => {
+    const { root, box } = mkBox();
+    declarePolicy(box, "cycle");
+    box.text = "a\nb";
+    const cursor = addChild(box, "next");
+
+    cursor.text = "2";
+    expect(produce(box)!.value).toBe("b");
+
+    cursor.text = "9"; // out of range: wraps (9-1) mod 2 = 0 → line 1
+    const r = produce(box)!;
+    expect(r.value).toBe("a");
+    apply(root, r.ops);
+    expect(cursor.text).toBe("2");
+
+    cursor.text = "junk"; // unparsable means "start"
+    expect(produce(box)!.value).toBe("a");
+  });
+
+  it("receive appends a line; empty cycle underflows", () => {
+    const { root, box } = mkBox();
+    declarePolicy(box, "cycle");
+    expect(produce(box)).toBeNull();
+    apply(root, receive(box, "only"));
+    expect(box.text).toBe("only");
+    expect(produce(box)!.value).toBe("only");
+  });
+});
+
 describe("stack box (push / pop)", () => {
   it("receive pushes lines; produce pops them LIFO", () => {
     const { root, box } = mkBox();

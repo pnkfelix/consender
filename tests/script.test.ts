@@ -133,6 +133,23 @@ describe("nudgeBox parameters via produce", () => {
     expect(target.x).toBe(130); // underflow: default 0, no move
   });
 
+  it("a cycle parameter box loops through its values without consuming them", () => {
+    const root = world();
+    const { scriptBox, target } = mover(root);
+    const dx = withPolicy(scriptBox, "dx", "cycle", "10\n20");
+
+    runScript("nudgeBox", root, root.id, new Set([target.id]), null, scriptBox.id);
+    expect(target.x).toBe(110); // line 1
+    runScript("nudgeBox", root, root.id, new Set([target.id]), null, scriptBox.id);
+    expect(target.x).toBe(130); // line 2
+    runScript("nudgeBox", root, root.id, new Set([target.id]), null, scriptBox.id);
+    expect(target.x).toBe(140); // wrapped back to line 1
+
+    expect(dx.text).toBe("10\n20"); // never consumed
+    const cursor = dx.children.find(c => c.title === "next");
+    expect(cursor).toBeDefined(); // the cursor was reified as a child box
+  });
+
   it("a non-numeric producer is skipped and the lexical walk continues", () => {
     const root = world();
     const outerDx = addChild(root, "dx");
