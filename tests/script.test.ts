@@ -24,55 +24,85 @@ function withPolicy(parent: RegularBox, title: string, policy: string, text = ""
   return box;
 }
 
-describe("produce / send", () => {
+describe("broadcast (focus produces once, selection receives)", () => {
   it("pops the focused stack into a selected cell", () => {
     const root = world();
     const stack = withPolicy(root, "s", "stack", "a\nb");
     const cell = withPolicy(root, "c", "cell", "old");
 
-    runScript("produce send", root, root.id, new Set([cell.id]), stack.id);
+    runScript("broadcast", root, root.id, new Set([cell.id]), stack.id);
     expect(cell.text).toBe("b");
     expect(stack.text).toBe("a");
 
-    runScript("produce send", root, root.id, new Set([cell.id]), stack.id);
+    runScript("broadcast", root, root.id, new Set([cell.id]), stack.id);
     expect(cell.text).toBe("a");
     expect(stack.text).toBe("");
   });
 
-  it("underflow leaves the register empty and send is a no-op", () => {
+  it("delivers one produced value to every selected box", () => {
+    const root = world();
+    const stack = withPolicy(root, "s", "stack", "x");
+    const cellA = withPolicy(root, "a", "cell");
+    const cellB = withPolicy(root, "b", "cell");
+
+    runScript("broadcast", root, root.id, new Set([cellA.id, cellB.id]), stack.id);
+    expect(cellA.text).toBe("x");
+    expect(cellB.text).toBe("x");
+    expect(stack.text).toBe(""); // popped exactly once
+  });
+
+  it("does not consume the source when nothing is selected", () => {
+    const root = world();
+    const stack = withPolicy(root, "s", "stack", "a\nb");
+
+    runScript("broadcast", root, root.id, new Set(), stack.id);
+    expect(stack.text).toBe("a\nb");
+  });
+
+  it("underflow is a no-op", () => {
     const root = world();
     const stack = withPolicy(root, "s", "stack", "");
     const cell = withPolicy(root, "c", "cell", "untouched");
 
-    runScript("produce send", root, root.id, new Set([cell.id]), stack.id);
+    runScript("broadcast", root, root.id, new Set([cell.id]), stack.id);
     expect(cell.text).toBe("untouched");
   });
 
-  it("two produces in one run pop two different items (eager ops)", () => {
+  it("two broadcasts in one run pop two different items (eager ops)", () => {
     const root = world();
     const stack = withPolicy(root, "s", "stack", "1\n2");
     const cell = withPolicy(root, "c", "cell");
 
-    // Second produce/send overwrites the cell with the deeper item.
-    runScript("produce send produce send", root, root.id, new Set([cell.id]), stack.id);
+    // The second broadcast overwrites the cell with the deeper item.
+    runScript("broadcast broadcast", root, root.id, new Set([cell.id]), stack.id);
     expect(cell.text).toBe("1");
     expect(stack.text).toBe("");
   });
 
-  it("send to a stack pushes; send to a plain box discards", () => {
+  it("sends to a stack by pushing; a plain box discards", () => {
     const root = world();
     const source = withPolicy(root, "src", "cell", "value");
     const sink = withPolicy(root, "snk", "stack", "base");
     const plain = addChild(root, "p");
     plain.text = "keep";
 
-    runScript("produce send", root, root.id, new Set([sink.id, plain.id]), source.id);
+    runScript("broadcast", root, root.id, new Set([sink.id, plain.id]), source.id);
     expect(sink.text).toBe("base\nvalue");
     expect(plain.text).toBe("keep");
     expect(source.text).toBe("value"); // a cell yields without consuming
   });
 
-  it("produce resolves a focused pointer to its target", () => {
+  it("skips the focused box when it is also selected", () => {
+    const root = world();
+    const stack = withPolicy(root, "s", "stack", "a\nb");
+    const cell = withPolicy(root, "c", "cell");
+
+    runScript("broadcast", root, root.id, new Set([stack.id, cell.id]), stack.id);
+    expect(cell.text).toBe("b");
+    expect(stack.text).toBe("a"); // popped once, no self-push
+  });
+
+  it("resolves a focused pointer to its target", () => {
     const root = world();
     const stack = withPolicy(root, "s", "stack", "top");
     const cell = withPolicy(root, "c", "cell");
@@ -88,9 +118,43 @@ describe("produce / send", () => {
     };
     const aliasId = alias.id;
 
-    runScript("produce send", root, root.id, new Set([cell.id]), aliasId);
+    runScript("broadcast", root, root.id, new Set([cell.id]), aliasId);
     expect(cell.text).toBe("top");
     expect(stack.text).toBe("");
+  });
+});
+
+describe("collect (selection produces, focus receives)", () => {
+  it("gathers values from the selection into the focused box in selection order", () => {
+    const root = world();
+    const s1 = withPolicy(root, "s1", "stack", "a");
+    const s2 = withPolicy(root, "s2", "cell", "b");
+    const dest = withPolicy(root, "dest", "queue");
+
+    runScript("collect", root, root.id, new Set([s1.id, s2.id]), dest.id);
+    expect(dest.text).toBe("a\nb");
+    expect(s1.text).toBe(""); // the stack was consumed
+    expect(s2.text).toBe("b"); // the cell yields without consuming
+  });
+
+  it("last value wins when collecting into a cell", () => {
+    const root = world();
+    const c1 = withPolicy(root, "c1", "cell", "1");
+    const c2 = withPolicy(root, "c2", "cell", "2");
+    const dest = withPolicy(root, "dest", "cell");
+
+    runScript("collect", root, root.id, new Set([c1.id, c2.id]), dest.id);
+    expect(dest.text).toBe("2");
+  });
+
+  it("skips sources with nothing to produce and the focus itself", () => {
+    const root = world();
+    const empty = withPolicy(root, "e", "stack", "");
+    const full = withPolicy(root, "f", "cell", "v");
+    const dest = withPolicy(root, "dest", "stack", "base");
+
+    runScript("collect", root, root.id, new Set([empty.id, full.id, dest.id]), dest.id);
+    expect(dest.text).toBe("base\nv");
   });
 });
 

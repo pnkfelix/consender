@@ -5,19 +5,19 @@ import { findBox, getBoxTitle, isPointer } from "./model.js";
 import { produce, receive } from "./channels.js";
 
 // The context one script run executes in. Ops are applied eagerly as words
-// emit them, so successive words observe each other's effects — two produces
-// from the same stack-box pop two different items — and the applied list is
-// recorded at the end as a single BatchOp undo entry.
+// emit them, so successive words observe each other's effects — two
+// broadcasts from the same stack-box pop two different items — and the
+// applied list is recorded at the end as a single BatchOp undo entry.
+//
+// Deliberately no value registers here: the transfer words (broadcast,
+// collect) move values box-to-box within a single word, so every piece of
+// state that survives an instruction is visible box structure.
 interface ScriptContext {
   root: Box;
   worldId: string;
   focusedBoxId: string | null;
   selectedBoxIds: Set<string>;
   callerBox: Box | null;
-  // The working register: produce leaves a value here; send reads it. Scoped
-  // to one run for now — the per-window slot machinery comes later (see
-  // docs/programmability-model.md, "the per-window evaluation machine").
-  working: string | null;
   emit(op: Op): void;
 }
 
@@ -135,27 +135,43 @@ const BUILTINS: Record<string, Word> = {
     ctx.selectedBoxIds.clear();
     for (const id of newIds) ctx.selectedBoxIds.add(id);
   },
-  // Ask the focused box to produce a value into the working register: a
-  // stack-box pops its top line, a cell or plain box yields its text. On
-  // underflow (nothing to produce) the register is left untouched.
-  "produce": (ctx) => {
+  // broadcast: one → many. The focused box produces one value (per its
+  // channel policy) and every selected box receives it. If nothing is
+  // selected — or the focus is the only selection — nothing is produced, so
+  // a destructive produce (a stack pop) is never wasted into the void. The
+  // focused box is skipped as a destination when it is also selected.
+  "broadcast": (ctx) => {
     if (!ctx.focusedBoxId) return;
-    const box = asRegular(ctx, findBox(ctx.root, ctx.focusedBoxId));
-    if (!box) return;
-    const r = produce(box);
+    const source = asRegular(ctx, findBox(ctx.root, ctx.focusedBoxId));
+    if (!source) return;
+    const dests: RegularBox[] = [];
+    for (const id of ctx.selectedBoxIds) {
+      const dest = asRegular(ctx, findBox(ctx.root, id));
+      if (dest && dest.id !== source.id) dests.push(dest);
+    }
+    if (dests.length === 0) return;
+    const r = produce(source);
     if (r === null) return;
     for (const op of r.ops) ctx.emit(op);
-    ctx.working = r.value;
+    for (const dest of dests) {
+      for (const op of receive(dest, r.value)) ctx.emit(op);
+    }
   },
-  // Send the working register's value to every selected box via its receive
-  // policy: a stack-box pushes it, a cell-box replaces its text, a plain box
-  // discards it. An empty register sends nothing.
-  "send": (ctx) => {
-    if (ctx.working === null) return;
+  // collect: many → one. Each selected box produces a value (per its channel
+  // policy) and the focused box receives them, in selection order. Sources
+  // with nothing to produce are skipped, as is the focused box itself when
+  // it is also selected.
+  "collect": (ctx) => {
+    if (!ctx.focusedBoxId) return;
+    const dest = asRegular(ctx, findBox(ctx.root, ctx.focusedBoxId));
+    if (!dest) return;
     for (const id of ctx.selectedBoxIds) {
-      const target = asRegular(ctx, findBox(ctx.root, id));
-      if (!target) continue;
-      for (const op of receive(target, ctx.working)) ctx.emit(op);
+      const source = asRegular(ctx, findBox(ctx.root, id));
+      if (!source || source.id === dest.id) continue;
+      const r = produce(source);
+      if (r === null) continue;
+      for (const op of r.ops) ctx.emit(op);
+      for (const op of receive(dest, r.value)) ctx.emit(op);
     }
   },
 };
@@ -181,7 +197,6 @@ export function runScript(
     focusedBoxId,
     selectedBoxIds,
     callerBox,
-    working: null,
     emit(op: Op): void {
       const result = applyOp(this.root, this.worldId, op);
       this.root = result.root;
