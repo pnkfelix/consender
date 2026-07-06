@@ -139,9 +139,22 @@ const helpMap: Record<string, string> = {
     "or an \"oklch\" child box carrying L, C, H number boxes.",
   "oklch": "Color value: as a child of a backgroundColor/textColor box, carries L (0–1), C (0+), and " +
     "H (0–360°) number boxes specifying a color directly in the OKLCH perceptual color space.",
+  "channelPolicy": "Child-box property: declares the parent box's receive/produce policy. " +
+    "Items are the parent's text lines. Text values: \"stack\" — receiving pushes a line, producing pops the last (LIFO); " +
+    "\"queue\" — producing removes the first line instead (FIFO); " +
+    "\"cycle\" — producing yields lines in order without removing them, advancing a cursor held in a child box named \"next\"; " +
+    "\"cell\" — receiving replaces the parent's text, producing yields it. " +
+    "A box with no channelPolicy discards what it receives and produces its own text.",
+  "next": "Cycle cursor: inside a box whose channelPolicy is \"cycle\", holds the 1-based line number " +
+    "that produce will yield next. Created automatically on first produce; edit it to repoint the cycle.",
+  "broadcast": "Script word, one-to-many: the focused box produces one value (a stack pops its top line, " +
+    "a cell or plain box yields its text) and every selected box receives it per its own channelPolicy. " +
+    "Nothing is produced when nothing is selected.",
+  "collect": "Script word, many-to-one: each selected box produces a value and the focused box receives " +
+    "them, in selection order. Sources with nothing to produce are skipped.",
   "builtinLabels": "Built-in labels: world, box, group, toolbarPolicy, render, script, " +
-    "backgroundColor, textColor, oklch.",
-  "builtinCommands": "Primitive script commands: help, iconify, windowify, clear-selection, link, darkTheme, lightTheme, nudgeBox.",
+    "backgroundColor, textColor, oklch, channelPolicy, next.",
+  "builtinCommands": "Primitive script commands: help, iconify, windowify, clear-selection, link, darkTheme, lightTheme, nudgeBox, broadcast, collect.",
 };
 
 // A box's toolbarPolicy comes from its own children first, then ancestor

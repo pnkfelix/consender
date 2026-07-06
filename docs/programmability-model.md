@@ -1,8 +1,28 @@
 # Programmability model: boxes as receivers and producers
 
-Status: **design notes / not yet implemented.** Captured from a design
+Status: **design notes / first slice implemented.** Captured from a design
 conversation on 2026-06-13. This is a sketch of an operational model, plus the
-open decisions it implies. Nothing here is built yet.
+open decisions it implies.
+
+Implemented so far (`src/channels.ts`, `src/script.ts`): the beginnings of
+the box-kind vocabulary, declared by a `channelPolicy` child box — `stack`
+(receive=push, produce=pop; items are text lines), `queue` (produce removes
+the first line, FIFO), `cycle` (produce yields lines in order without
+removing them, advancing a cursor reified as a child box named `next`), and
+`cell` (receive=replace, produce=yield) — with the plain box as
+discard/produce-at-rest default; register-free transfer words — `broadcast`
+(the focus produces one value, the selection receives it) and `collect` (the
+selection produces, the focus receives, in selection order) — which move
+values box-to-box within a single word so no interpreter register outlives
+an instruction; and `nudgeBox` parameter resolution re-expressed as asking
+the parameter box to produce (so a stack parameter consumes a value per
+invocation and a cycle parameter loops forever). Everything lands as
+ordinary Ops, so the policies are undoable and persisted for free. An
+earlier draft had separate `produce`/`send` words communicating through a
+hidden per-run working register; that was revised away — if a working slot
+returns, it will be a visible box per the evaluation-machine sketch below,
+not interpreter state. The rest — sources/sinks as slots, activations,
+actor/focus registers — remains design.
 
 ## Goal
 
